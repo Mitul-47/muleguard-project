@@ -1,0 +1,27 @@
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+
+# Java / Maven
+target/
+*.class
+*.jar
+*.war
+*.log
+
+# Large Offline ML Datasets & Intermediate Splits
+data/
+*.csv
+*.svm
+
+# Frontend / Node
+frontend/node_modules/
+frontend/dist/
+
+# IDEs & OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

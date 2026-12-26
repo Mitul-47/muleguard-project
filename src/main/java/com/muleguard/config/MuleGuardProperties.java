@@ -1,0 +1,288 @@
+package com.muleguard.config;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+/**
+ * Typed configuration properties for MuleGuard bound from {@code muleguard.*}
+ * in {@code application.properties} and {@code .env}.
+ */
+@ConfigurationProperties(prefix = "muleguard")
+public class MuleGuardProperties {
+
+    private Sim sim = new Sim();
+    private Graph graph = new Graph();
+    private Ws ws = new Ws();
+    private Ml ml = new Ml();
+    private Privacy privacy = new Privacy();
+
+    public Sim getSim() {
+        return sim;
+    }
+
+    public void setSim(Sim sim) {
+        this.sim = sim;
+    }
+
+    public Graph getGraph() {
+        return graph;
+    }
+
+    public void setGraph(Graph graph) {
+        this.graph = graph;
+    }
+
+    public Ws getWs() {
+        return ws;
+    }
+
+    public void setWs(Ws ws) {
+        this.ws = ws;
+    }
+
+    public Ml getMl() {
+        return ml;
+    }
+
+    public void setMl(Ml ml) {
+        this.ml = ml;
+    }
+
+    public Privacy getPrivacy() {
+        return privacy;
+    }
+
+    public void setPrivacy(Privacy privacy) {
+        this.privacy = privacy;
+    }
+
+    public static class Sim {
+        private int bankCount = 6;
+        private int accountsPerBank = 200;
+        private int targetTps = 100;
+        private long initialBalanceMinInr = 50_000L;
+        private long initialBalanceMaxInr = 500_000L;
+        private long autoRefillFloorInr = 10_000L;
+        private long autoRefillAmountInr = 100_000L;
+        private double businessAccountRatio = 0.05;
+        private double normalMicroWeight = 0.65;
+        private long normalMicroMaxInr = 2_500L;
+        private double normalMidWeight = 0.25;
+        private long normalMidMaxInr = 15_000L;
+        private double normalHighWeight = 0.08;
+        private long normalHighMaxInr = 75_000L;
+        private double normalLargeWeight = 0.02;
+        private long normalLargeMaxInr = 250_000L;
+
+        public int getBankCount() {
+            return bankCount;
+        }
+
+        public void setBankCount(int bankCount) {
+            this.bankCount = bankCount;
+        }
+
+        public int getAccountsPerBank() {
+            return accountsPerBank;
+        }
+
+        public void setAccountsPerBank(int accountsPerBank) {
+            this.accountsPerBank = accountsPerBank;
+        }
+
+        public int getTargetTps() {
+            return targetTps;
+        }
+
+        public void setTargetTps(int targetTps) {
+            this.targetTps = targetTps;
+        }
+
+        public long getInitialBalanceMinInr() {
+            return initialBalanceMinInr;
+        }
+
+        public void setInitialBalanceMinInr(long initialBalanceMinInr) {
+            this.initialBalanceMinInr = initialBalanceMinInr;
+        }
+
+        public long getInitialBalanceMaxInr() {
+            return initialBalanceMaxInr;
+        }
+
+        public void setInitialBalanceMaxInr(long initialBalanceMaxInr) {
+            this.initialBalanceMaxInr = initialBalanceMaxInr;
+        }
+
+        public long getAutoRefillFloorInr() {
+            return autoRefillFloorInr;
+        }
+
+        public void setAutoRefillFloorInr(long autoRefillFloorInr) {
+            this.autoRefillFloorInr = autoRefillFloorInr;
+        }
+
+        public long getAutoRefillAmountInr() {
+            return autoRefillAmountInr;
+        }
+
+        public void setAutoRefillAmountInr(long autoRefillAmountInr) {
+            this.autoRefillAmountInr = autoRefillAmountInr;
+        }
+
+        public double getBusinessAccountRatio() {
+            return businessAccountRatio;
+        }
+
+        public void setBusinessAccountRatio(double businessAccountRatio) {
+            this.businessAccountRatio = businessAccountRatio;
+        }
+
+        public double getNormalMicroWeight() {
+            return normalMicroWeight;
+        }
+
+        public void setNormalMicroWeight(double normalMicroWeight) {
+            this.normalMicroWeight = normalMicroWeight;
+        }
+
+        public long getNormalMicroMaxInr() {
+            return normalMicroMaxInr;
+        }
+
+        public void setNormalMicroMaxInr(long normalMicroMaxInr) {
+            this.normalMicroMaxInr = normalMicroMaxInr;
+        }
+
+        public double getNormalMidWeight() {
+            return normalMidWeight;
+        }
+
+        public void setNormalMidWeight(double normalMidWeight) {
+            this.normalMidWeight = normalMidWeight;
+        }
+
+        public long getNormalMidMaxInr() {
+            return normalMidMaxInr;
+        }
+
+        public void setNormalMidMaxInr(long normalMidMaxInr) {
+            this.normalMidMaxInr = normalMidMaxInr;
+        }
+
+        public double getNormalHighWeight() {
+            return normalHighWeight;
+        }
+
+        public void setNormalHighWeight(double normalHighWeight) {
+            this.normalHighWeight = normalHighWeight;
+        }
+
+        public long getNormalHighMaxInr() {
+            return normalHighMaxInr;
+        }
+
+        public void setNormalHighMaxInr(long normalHighMaxInr) {
+            this.normalHighMaxInr = normalHighMaxInr;
+        }
+
+        public double getNormalLargeWeight() {
+            return normalLargeWeight;
+        }
+
+        public void setNormalLargeWeight(double normalLargeWeight) {
+            this.normalLargeWeight = normalLargeWeight;
+        }
+
+        public long getNormalLargeMaxInr() {
+            return normalLargeMaxInr;
+        }
+
+        public void setNormalLargeMaxInr(long normalLargeMaxInr) {
+            this.normalLargeMaxInr = normalLargeMaxInr;
+        }
+    }
+
+    public static class Graph {
+        private int windowSeconds = 1800;
+        private int maxCycleDepth = 3;
+        private double defaultMedianInr = 2000.0;
+
+        public int getWindowSeconds() {
+            return windowSeconds;
+        }
+
+        public void setWindowSeconds(int windowSeconds) {
+            this.windowSeconds = windowSeconds;
+        }
+
+        public int getMaxCycleDepth() {
+            return maxCycleDepth;
+        }
+
+        public void setMaxCycleDepth(int maxCycleDepth) {
+            this.maxCycleDepth = maxCycleDepth;
+        }
+
+        public double getDefaultMedianInr() {
+            return defaultMedianInr;
+        }
+
+        public void setDefaultMedianInr(double defaultMedianInr) {
+            this.defaultMedianInr = defaultMedianInr;
+        }
+    }
+
+    public static class Ws {
+        private int maxNormalEdgesPerSec = 12;
+        private long metricsIntervalMs = 250L;
+
+        public int getMaxNormalEdgesPerSec() {
+            return maxNormalEdgesPerSec;
+        }
+
+        public void setMaxNormalEdgesPerSec(int maxNormalEdgesPerSec) {
+            this.maxNormalEdgesPerSec = maxNormalEdgesPerSec;
+        }
+
+        public long getMetricsIntervalMs() {
+            return metricsIntervalMs;
+        }
+
+        public void setMetricsIntervalMs(long metricsIntervalMs) {
+            this.metricsIntervalMs = metricsIntervalMs;
+        }
+    }
+
+    public static class Ml {
+        private double watchThreshold = 0.60;
+        private double freezeThreshold = 0.85;
+
+        public double getWatchThreshold() {
+            return watchThreshold;
+        }
+
+        public void setWatchThreshold(double watchThreshold) {
+            this.watchThreshold = watchThreshold;
+        }
+
+        public double getFreezeThreshold() {
+            return freezeThreshold;
+        }
+
+        public void setFreezeThreshold(double freezeThreshold) {
+            this.freezeThreshold = freezeThreshold;
+        }
+    }
+
+    public static class Privacy {
+        private String hmacSalt = "";
+
+        public String getHmacSalt() {
+            return hmacSalt;
+        }
+
+        public void setHmacSalt(String hmacSalt) {
+            this.hmacSalt = hmacSalt;
+        }
+    }
+}
