@@ -22,7 +22,8 @@ import java.util.Map;
 /**
  * Trains Federated and Single-Bank XGBoost4J models from LibSVM splits,
  * sweeps validation thresholds (0.50..0.95), evaluates test PR-AUC / F1 / FPR
- * against a static amount rule, exports {@code src/main/resources/mule_xgb.json},
+ * against a static amount rule, exports
+ * {@code src/main/resources/mule_xgb.json},
  * and writes the full benchmark report to {@code docs/benchmarks.md}.
  */
 public class TrainAndEvaluateModel {
@@ -103,6 +104,7 @@ public class TrainAndEvaluateModel {
             float[] fedTestPreds = flatten(fedBooster.predict(dTest));
             double fedPrAuc = computePrAuc(testLabels, fedTestPreds);
             EvalMetrics fedTest = computeMetrics(testLabels, fedTestPreds, bestVal.threshold(), fedPrAuc);
+            EvalMetrics fedFreezeTest = computeMetrics(testLabels, fedTestPreds, 0.85, fedPrAuc);
 
             // Single-Bank baseline on sb_test.svm
             float[] sbValLabels = dSbVal.getLabel();
@@ -119,6 +121,14 @@ public class TrainAndEvaluateModel {
             double staticPrAuc = computePrAuc(testLabels, staticScores);
             EvalMetrics staticTest = computeMetrics(
                     testLabels, staticScores, STATIC_RULE_LOG_MEDIAN_THRESHOLD, staticPrAuc);
+
+            System.out.println("\n=== Test Set Comparison (test.svm) ===");
+            System.out.printf("%-28s %-10s %-10s %-10s %-10s %-10s %-10s%n",
+                    "Model", "Threshold", "PR-AUC", "Precision", "Recall", "F1", "FPR");
+            printTestRow("Federated XGBoost", fedTest);
+            printTestRow("Federated XGBoost (FREEZE)", fedFreezeTest);
+            printTestRow("Single-Bank XGBoost", sbTest);
+            printTestRow("Static Amount Rule", staticTest);
 
             // Feature importance (gain)
             Map<String, Double> gainMap = fedBooster.getScore("", "gain");
@@ -141,6 +151,7 @@ public class TrainAndEvaluateModel {
                     valSweep,
                     bestVal.threshold(),
                     fedTest,
+                    fedFreezeTest,
                     sbTest,
                     staticTest,
                     rankedImportance);
@@ -166,7 +177,7 @@ public class TrainAndEvaluateModel {
                 neg++;
             }
         }
-        double scalePosWeight = (pos > 0L) ? (double) neg / pos : 1.0;
+        double scalePosWeight = (pos > 0L) ? Math.sqrt((double) neg / pos) : 1.0;
 
         Map<String, Object> params = new HashMap<>();
         params.put("objective", "binary:logistic");
@@ -178,6 +189,8 @@ public class TrainAndEvaluateModel {
         params.put("subsample", SUBSAMPLE);
         params.put("colsample_bytree", COLSAMPLE);
         params.put("scale_pos_weight", scalePosWeight);
+        params.put("max_delta_step", 1);
+        params.put("reg_lambda", 5.0);
         params.put("nthread", Runtime.getRuntime().availableProcessors());
 
         Map<String, DMatrix> watches = new LinkedHashMap<>();
@@ -206,10 +219,14 @@ public class TrainAndEvaluateModel {
         for (int i = 0; i < labels.length; i++) {
             boolean actualPos = labels[i] >= 0.5f;
             boolean predPos = preds[i] >= threshold;
-            if (actualPos && predPos) tp++;
-            else if (!actualPos && predPos) fp++;
-            else if (actualPos) fn++;
-            else tn++;
+            if (actualPos && predPos)
+                tp++;
+            else if (!actualPos && predPos)
+                fp++;
+            else if (actualPos)
+                fn++;
+            else
+                tn++;
         }
         double precision = (tp + fp) > 0 ? (double) tp / (tp + fp) : 0.0;
         double recall = (tp + fn) > 0 ? (double) tp / (tp + fn) : 0.0;
@@ -299,6 +316,7 @@ public class TrainAndEvaluateModel {
             List<EvalMetrics> valSweep,
             double bestValTh,
             EvalMetrics fedTest,
+            EvalMetrics fedFreezeTest,
             EvalMetrics sbTest,
             EvalMetrics staticTest,
             List<Map.Entry<String, Double>> rankedImportance) throws IOException {
@@ -315,6 +333,7 @@ public class TrainAndEvaluateModel {
         md.append("| Model | Threshold | PR-AUC | Precision | Recall | F1 | FPR |\n");
         md.append("|---|---:|---:|---:|---:|---:|---:|\n");
         md.append(formatRow("Federated XGBoost", fedTest));
+        md.append(formatRow("Federated XGBoost (FREEZE)", fedFreezeTest));
         md.append(formatRow("Single-Bank XGBoost", sbTest));
         md.append(formatRow("Static Amount Rule", staticTest));
 
@@ -337,6 +356,11 @@ public class TrainAndEvaluateModel {
         }
 
         Files.writeString(outPath, md.toString(), StandardCharsets.UTF_8);
+    }
+
+    private static void printTestRow(String name, EvalMetrics m) {
+        System.out.printf(Locale.US, "%-28s %-10.2f %-10.4f %-10.4f %-10.4f %-10.4f %-10.4f%n",
+                name, m.threshold(), m.prAuc(), m.precision(), m.recall(), m.f1(), m.fpr());
     }
 
     private static String formatRow(String name, EvalMetrics m) {
