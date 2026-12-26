@@ -254,8 +254,17 @@ public class MuleGuardProperties {
     }
 
     public static class Ml {
+        private String modelLocation = "classpath:mule_xgb.json";
         private double watchThreshold = 0.60;
         private double freezeThreshold = 0.85;
+
+        public String getModelLocation() {
+            return modelLocation;
+        }
+
+        public void setModelLocation(String modelLocation) {
+            this.modelLocation = modelLocation;
+        }
 
         public double getWatchThreshold() {
             return watchThreshold;
