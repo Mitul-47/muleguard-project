@@ -36,7 +36,7 @@ public class TemporalGraphExtractor {
     private final Deque<TransferEdge> globalQueue = new ArrayDeque<>();
     private final Map<String, Deque<TransferEdge>> outEdges = new HashMap<>();
     private final Map<String, Deque<TransferEdge>> inEdges = new HashMap<>();
-    private final Map<String, Long> lastActivityEpoch = new HashMap<>();
+    private final Map<String, Long> lastOutboundActivityEpoch = new HashMap<>();
     private final Map<String, SenderStat> senderStats = new HashMap<>();
 
     private final double[] amountRing = new double[RING_BUFFER_CAPACITY];
@@ -77,8 +77,7 @@ public class TemporalGraphExtractor {
             insertEdgeUnsafe(edge);
             recordAmountUnsafe(edge.amount());
             updateSenderStatUnsafe(edge.fromToken(), edge.amount());
-            lastActivityEpoch.put(edge.fromToken(), edge.epochSec());
-            lastActivityEpoch.put(edge.toToken(), edge.epochSec());
+            lastOutboundActivityEpoch.put(edge.fromToken(), edge.epochSec());
 
             return new FeatureVector(f);
         } finally {
@@ -200,10 +199,10 @@ public class TemporalGraphExtractor {
         float isCrossBank = edge.fromBank().equals(edge.toBank()) ? 0.0f : 1.0f;
         float hasShortCycle = hasShortCycleUnsafe(u, v) ? 1.0f : 0.0f;
 
-        Long prevEpoch = lastActivityEpoch.get(u);
-        float dormancyGapSec = (prevEpoch == null)
+        Long prevOutboundEpoch = lastOutboundActivityEpoch.get(u);
+        float dormancyGapSec = (prevOutboundEpoch == null)
                 ? (float) MAX_DORMANCY_SEC
-                : (float) Math.min(Math.max(0L, edge.epochSec() - prevEpoch), MAX_DORMANCY_SEC);
+                : (float) Math.min(Math.max(0L, edge.epochSec() - prevOutboundEpoch), MAX_DORMANCY_SEC);
 
         double median = (ringCount < MIN_WARMUP_SAMPLES) ? defaultMedian : cachedMedian;
         float logAmtToMedian = (float) (Math.log1p(amt) - Math.log1p(Math.max(0.0, median)));

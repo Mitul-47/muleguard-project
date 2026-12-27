@@ -14,6 +14,8 @@ import org.junit.jupiter.api.Test;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -154,13 +156,16 @@ class MuleRiskScorerSoakAndE2ETest {
         t += 100;
         RiskScoreResult maxSmurf5LRes = runSmurfingBurst(extractor, "SMURF_5L", 15, 33_333.33, banks, t);
 
-        // Print diagnostic summary table
+        // Print diagnostic summary table before assertions so all 4 scenarios are always visible
         System.out.println("\n=== End-to-End Scoring Diagnostic Summary ===");
         printDiagnostic("Normal Baseline (max)", maxNormalRes, maxNormalFv);
         printDiagnostic("Legit 2% Payout (max ₹75k-2.5L)", maxLegitPayoutRes, maxLegitPayoutFv);
         printDiagnostic("₹1,00,000 Smurfing Burst (max)", maxSmurf1LRes, lastSmurfFv1L);
         printDiagnostic("₹5,00,000 Smurfing Burst (max)", maxSmurf5LRes, lastSmurfFv5L);
+        System.out.flush();
 
+        assertTrue(maxNormalRes.score() < 0.85f,
+                "Normal baseline crossed FREEZE threshold: " + maxNormalRes.score());
         assertTrue(maxLegitPayoutRes.score() < 0.85f,
                 "Legitimate 2% payout crossed FREEZE threshold: " + maxLegitPayoutRes.score());
         assertTrue(maxSmurf1LRes.score() >= 0.85f,
@@ -246,18 +251,67 @@ class MuleRiskScorerSoakAndE2ETest {
                         c.featureName(), c.shapValue(), c.featureValue());
             }
             System.out.println();
+        } else {
+            System.out.println("  Top 3 TreeSHAP: (none - below watch threshold)");
         }
     }
 
     private static double sampleRssMb(long pid) throws Exception {
         System.gc();
         Thread.sleep(50L);
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        if (os.contains("win")) {
+            Process proc = new ProcessBuilder(
+                    "powershell", "-NoProfile", "-Command",
+                    "(Get-Process -Id " + pid + ").WorkingSet64")
+                    .redirectErrorStream(true)
+                    .start();
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                String lastNonBlank = null;
+                while ((line = br.readLine()) != null) {
+                    String trimmed = line.trim();
+                    if (!trimmed.isEmpty()) {
+                        lastNonBlank = trimmed;
+                    }
+                }
+                int exitCode = proc.waitFor();
+                if (exitCode != 0 || lastNonBlank == null) {
+                    throw new IllegalStateException(
+                            "Failed to read WorkingSet64 for pid " + pid + ", exitCode=" + exitCode);
+                }
+                double bytes = Double.parseDouble(lastNonBlank);
+                return bytes / (1024.0 * 1024.0);
+            }
+        }
+        if (os.contains("linux")) {
+            Path procStatus = Path.of("/proc/self/status");
+            if (Files.isReadable(procStatus)) {
+                for (String line : Files.readAllLines(procStatus, StandardCharsets.UTF_8)) {
+                    if (line.startsWith("VmRSS:")) {
+                        String digits = line.replaceAll("[^0-9]", "");
+                        if (!digits.isEmpty()) {
+                            return Long.parseLong(digits) / 1024.0;
+                        }
+                    }
+                }
+            }
+        }
+        return sampleRssMbViaPs(pid);
+    }
+
+    private static double sampleRssMbViaPs(long pid) throws Exception {
         Process proc = new ProcessBuilder("ps", "-o", "rss=", "-p", Long.toString(pid))
                 .redirectErrorStream(true)
                 .start();
-        try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
             String line = br.readLine();
-            proc.waitFor();
+            int exitCode = proc.waitFor();
+            if (exitCode != 0 || line == null || line.isBlank()) {
+                throw new IllegalStateException("Failed to read RSS via ps for pid " + pid + ", exitCode=" + exitCode);
+            }
             long kb = Long.parseLong(line.trim());
             return kb / 1024.0;
         }

@@ -187,4 +187,24 @@ class Phase2PrivacyAndGraphTest {
                 new TransferEdge("C3", "C1", "BANK_C", "BANK_A", 48_000.0, t + 12));
         assertEquals(1.0f, ringClose.get(FeatureVector.IDX_HAS_SHORT_CYCLE));
     }
+
+    @Test
+    void inboundTransfersDoNotResetDormancyGapBeforeFirstOutboundHop() {
+        TemporalGraphExtractor extractor = new TemporalGraphExtractor(1800, 3, 2000.0);
+
+        // Account M receives 3 inbound transfers at t = 1000..1002
+        extractor.extractAndInsert(new TransferEdge("A", "M", "BANK_A", "BANK_B", 10_000.0, 1000L));
+        extractor.extractAndInsert(new TransferEdge("B", "M", "BANK_C", "BANK_B", 10_000.0, 1001L));
+        extractor.extractAndInsert(new TransferEdge("C", "M", "BANK_D", "BANK_B", 10_000.0, 1002L));
+
+        // First outbound hop from M at t = 1003 must still report dormant/default gap (864000.0s), NOT 1.0s
+        FeatureVector firstOut = extractor.extractAndInsert(
+                new TransferEdge("M", "D", "BANK_B", "BANK_E", 25_000.0, 1003L));
+        assertEquals(864_000.0f, firstOut.get(FeatureVector.IDX_DORMANCY_GAP_SEC));
+
+        // Second outbound hop from M at t = 1005 reports 1005 - 1003 = 2.0s
+        FeatureVector secondOut = extractor.extractAndInsert(
+                new TransferEdge("M", "E", "BANK_B", "BANK_F", 25_000.0, 1005L));
+        assertEquals(2.0f, secondOut.get(FeatureVector.IDX_DORMANCY_GAP_SEC));
+    }
 }
