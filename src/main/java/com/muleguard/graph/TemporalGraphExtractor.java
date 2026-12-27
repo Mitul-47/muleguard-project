@@ -170,8 +170,6 @@ public class TemporalGraphExtractor {
         if (uIn != null) {
             for (TransferEdge e : uIn) {
                 uniqueSenders.add(e.fromToken());
-                distinctBanks.add(e.fromBank());
-                distinctBanks.add(e.toBank());
                 uInSum += e.amount();
                 if (e.epochSec() > latestInEpoch) {
                     latestInEpoch = e.epochSec();
@@ -183,7 +181,6 @@ public class TemporalGraphExtractor {
         if (uOut != null) {
             for (TransferEdge e : uOut) {
                 uniqueReceivers.add(e.toToken());
-                distinctBanks.add(e.fromBank());
                 distinctBanks.add(e.toBank());
             }
         }

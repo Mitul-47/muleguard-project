@@ -232,6 +232,35 @@ public class TrainInstantPayModel {
             }
         }
 
+        // Borderline Benign — Rapid Collectors & Mid-Day Restockers (~3,500 transfers)
+        // Event/group collectors & micro-merchants receiving multiple small inflows and paying 2-4 recipients
+        int collectorEpisodes = 140;
+        for (int c = 0; c < collectorEpisodes; c++) {
+            String coll = "COLLECTOR_" + c;
+            String cBank = BANKS[c % BANK_COUNT];
+            long startTs = TIMELINE_START_EPOCH + (long) (rng.nextDouble() * (TIMELINE_DURATION_SEC - 3600));
+            int inflows = 8 + rng.nextInt(18); // 8-25 small inflows
+            double totalIn = 0.0;
+            long lastIn = startTs;
+            for (int k = 0; k < inflows; k++) {
+                int pIdx = rng.nextInt(normalAccounts);
+                double amt = 80.0 + rng.nextDouble() * 2_200.0;
+                totalIn += amt;
+                lastIn = startTs + (k * 1200L) / inflows;
+                events.add(new SimEvent(new TransferEdge("NORM_" + pIdx, coll, BANKS[pIdx % BANK_COUNT], cBank, amt, lastIn),
+                        0, TrafficGroup.BUSY_MERCHANT, "COLLECTOR_IN"));
+            }
+            int payouts = 2 + rng.nextInt(3); // 2-4 vendor/supplier payouts
+            double chunk = (totalIn * (0.75 + rng.nextDouble() * 0.22)) / payouts;
+            long outTs = lastIn + 45 + rng.nextInt(300);
+            for (int p = 0; p < payouts; p++) {
+                String dst = "VENDOR_COL_" + ((c * 7 + p) % 150);
+                String dstBank = BANKS[(c + 1 + p) % BANK_COUNT];
+                events.add(new SimEvent(new TransferEdge(coll, dst, cBank, dstBank, chunk, outTs + p * 12L),
+                        0, TrafficGroup.BUSY_MERCHANT, "COLLECTOR_OUT"));
+            }
+        }
+
         // Borderline Benign — Casual P2P Re-Spenders (~2,500 transfers)
         // Receive 1-3 incoming payments and forward 15%-45% to 1-2 local recipients within 5-600s
         int casualEpisodes = 700;
@@ -296,8 +325,8 @@ public class TrainInstantPayModel {
                     0, TrafficGroup.LEGIT_LARGE_PAYOUT, "LEGIT_LARGE"));
         }
 
-        // ~1.5% Mule Attacks (~2,025 transfers across 4 randomized typologies)
-        int totalMuleEpisodes = 220;
+        // ~1.5% Mule Attacks (~2,200+ transfers across 4+ randomized typologies & broadened delays/banks/skimming)
+        int totalMuleEpisodes = 280;
         for (int ep = 0; ep < totalMuleEpisodes; ep++) {
             long epStart = TIMELINE_START_EPOCH + 3600 + (long) (rng.nextDouble() * (TIMELINE_DURATION_SEC - 7200));
             boolean isTestWindow = epStart >= VAL_END_EPOCH;
@@ -321,7 +350,7 @@ public class TrainInstantPayModel {
 
     private static void addSmurfingEpisode(
             List<SimEvent> events, Random rng, int ep, String mule, long startTs, boolean isTestWindow) {
-        int chunks = isTestWindow ? (5 + rng.nextInt(14)) : (4 + rng.nextInt(11)); // test: 5-18, train/val: 4-14
+        int chunks = isTestWindow ? (5 + rng.nextInt(14)) : (4 + rng.nextInt(15)); // train/val: 4-18, test: 5-18
         int outHops = isTestWindow ? (3 + rng.nextInt(5)) : (2 + rng.nextInt(5));  // test: 3-7, train/val: 2-6
         String muleBank = BANKS[ep % BANK_COUNT];
 
@@ -343,13 +372,15 @@ public class TrainInstantPayModel {
 
         double forwardRatio = 0.70 + rng.nextDouble() * 0.29;
         double totalOut = totalIn * forwardRatio;
-        long outDelay = isTestWindow ? (1 + rng.nextInt(180)) : (1 + rng.nextInt(120));
+        long outDelay = isTestWindow ? (rng.nextInt(4)) : (1 + rng.nextInt(240));
         t += outDelay;
+        boolean lowBankMode = (ep % 5 == 0); // 20% constrained to 1-2 banks
+        String altBank = BANKS[(ep + 1) % BANK_COUNT];
         for (int j = 0; j < outHops; j++) {
             String dst = "SM_DST_" + ep + "_" + j;
-            String dstBank = BANKS[(ep + 1 + j) % BANK_COUNT];
+            String dstBank = lowBankMode ? ((j % 2 == 0) ? muleBank : altBank) : BANKS[(ep + 1 + j) % BANK_COUNT];
             double outAmt = Math.min(25_000.0, Math.max(2_000.0, totalOut / outHops));
-            t += 1 + rng.nextInt(20);
+            t += rng.nextInt(15);
             events.add(new SimEvent(new TransferEdge(mule, dst, muleBank, dstBank, outAmt, t),
                     1, TrafficGroup.MULE_ATTACK, "SMURF_OUT"));
         }
@@ -370,9 +401,16 @@ public class TrainInstantPayModel {
         events.add(new SimEvent(new TransferEdge(origin, prev, BANKS[(ep + 1) % BANK_COUNT], prevBank, amt, t),
                 0, TrafficGroup.MULE_ATTACK, "RELAY_INIT"));
 
+        // Cover 0-3s bot relays, 180-1650s slower in-window relays, and 0.40-0.70 partial skimming
+        boolean slowRelay = (ep % 3 == 1);
+        boolean skimRelay = (ep % 3 == 2);
         for (int h = 1; h <= hops; h++) {
-            t += 2 + rng.nextInt(isTestWindow ? 175 : 120);
-            amt *= (0.88 + rng.nextDouble() * 0.11);
+            long hopDelay = slowRelay
+                    ? (180 + rng.nextInt(1471)) // 180-1650s slower in-window
+                    : (rng.nextInt(4) + rng.nextInt(120)); // 0-123s fast/bot
+            t += hopDelay;
+            double decay = skimRelay ? (0.40 + rng.nextDouble() * 0.30) : (0.85 + rng.nextDouble() * 0.14);
+            amt *= decay;
             String next = "RELAY_HOP_" + ep + "_" + h;
             String nextBank = BANKS[(ep + h + 1) % BANK_COUNT];
             events.add(new SimEvent(new TransferEdge(prev, next, prevBank, nextBank, amt, t),
@@ -389,7 +427,9 @@ public class TrainInstantPayModel {
         double chunkTarget = isTestWindow
                 ? (2_500.0 + rng.nextDouble() * 22_500.0)
                 : (2_000.0 + rng.nextDouble() * 20_000.0);
-        double forwardFrac = 0.75 + rng.nextDouble() * 0.24;
+        double forwardFrac = (ep % 3 == 0)
+                ? (0.40 + rng.nextDouble() * 0.30) // partial skimming 0.40-0.70
+                : (0.75 + rng.nextDouble() * 0.24);
         double inAmt = (chunkTarget * splits) / forwardFrac;
         String src = "BS_SRC_" + ep;
         String srcBank = BANKS[(ep + 2) % BANK_COUNT];
@@ -399,11 +439,14 @@ public class TrainInstantPayModel {
         events.add(new SimEvent(new TransferEdge(src, mule, srcBank, muleBank, inAmt, t),
                 0, TrafficGroup.MULE_ATTACK, "BURST_IN"));
 
-        t += 1 + rng.nextInt(isTestWindow ? 120 : 90);
+        long delay = (ep % 4 == 0) ? (180 + rng.nextInt(1471)) : rng.nextInt(120);
+        t += delay;
+        boolean lowBankMode = (ep % 5 == 0);
+        String altBank = BANKS[(ep + 1) % BANK_COUNT];
         for (int k = 0; k < splits; k++) {
             String dst = "BS_DST_" + ep + "_" + k;
-            String dstBank = BANKS[(ep + 1 + k) % BANK_COUNT];
-            t += 1 + rng.nextInt(15);
+            String dstBank = lowBankMode ? ((k % 2 == 0) ? muleBank : altBank) : BANKS[(ep + 1 + k) % BANK_COUNT];
+            t += rng.nextInt(10);
             events.add(new SimEvent(new TransferEdge(mule, dst, muleBank, dstBank, chunkTarget, t),
                     1, TrafficGroup.MULE_ATTACK, "BURST_SPLIT_OUT"));
         }
@@ -441,7 +484,7 @@ public class TrainInstantPayModel {
         long pos = trainSamples.stream().filter(s -> s.label() == 1).count();
         long neg = trainSamples.size() - pos;
         double rawRatio = (pos > 0) ? (double) neg / pos : 1.0;
-        double scalePosWeight = Math.min(8.0, Math.max(5.0, Math.sqrt(rawRatio)));
+        double scalePosWeight = Math.min(7.5, Math.max(5.0, Math.sqrt(rawRatio)));
 
         Map<String, Object> params = new HashMap<>();
         params.put("objective", "binary:logistic");
@@ -451,7 +494,7 @@ public class TrainInstantPayModel {
         params.put("eta", 0.05);
         params.put("subsample", 0.8);
         params.put("colsample_bytree", 0.8);
-        params.put("reg_lambda", 5.0);
+        params.put("reg_lambda", 6.0);
         params.put("min_child_weight", 10.0);
         params.put("scale_pos_weight", scalePosWeight);
         params.put("nthread", Runtime.getRuntime().availableProcessors());
