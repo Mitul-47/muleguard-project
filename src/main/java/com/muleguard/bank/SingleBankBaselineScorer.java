@@ -9,38 +9,50 @@ import com.muleguard.ml.RiskScoreResult;
 import com.muleguard.privacy.TokenizedTransferEvent;
 import org.springframework.stereotype.Service;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Per-bank isolated baseline scorer using a dynamic {@code Map<String, TemporalGraphExtractor>}
+ * Per-bank isolated baseline scorer using a bounded LRU {@code Map<String, TemporalGraphExtractor>}
  * keyed by {@code bankId} (zero hardcoded bank counts or enums).
- * <p>
- * Demonstrates why single-bank visibility misses cross-bank mule layering chains.
  */
 @Service
 public class SingleBankBaselineScorer {
 
     private final MuleRiskScorer scorer;
     private final MuleGuardProperties properties;
-    private final Map<String, TemporalGraphExtractor> bankExtractors = new ConcurrentHashMap<>();
+    private final Map<String, TemporalGraphExtractor> bankExtractors;
 
     public SingleBankBaselineScorer(MuleRiskScorer scorer, MuleGuardProperties properties) {
         this.scorer = scorer;
         this.properties = properties;
+        int maxBanks = Math.max(8, properties.getSwitchcore().getMaxTrackedSingleBanks());
+        this.bankExtractors = Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, TemporalGraphExtractor> eldest) {
+                return size() > maxBanks;
+            }
+        });
     }
 
     /**
      * Scores an event strictly within the sender bank's isolated local graph view.
      */
     public RiskScoreResult scoreLocalView(TokenizedTransferEvent event) {
-        TemporalGraphExtractor extractor = bankExtractors.computeIfAbsent(
-                event.fromBank(),
-                b -> new TemporalGraphExtractor(
+        TemporalGraphExtractor extractor;
+        synchronized (bankExtractors) {
+            extractor = bankExtractors.get(event.fromBank());
+            if (extractor == null) {
+                extractor = new TemporalGraphExtractor(
                         properties.getGraph().getWindowSeconds(),
                         properties.getGraph().getMaxCycleDepth(),
-                        properties.getGraph().getDefaultMedianInr()));
+                        properties.getGraph().getDefaultMedianInr());
+                bankExtractors.put(event.fromBank(), extractor);
+            }
+        }
 
         FeatureVector fv = extractor.extractAndInsert(new TransferEdge(
                 event.fromToken(),
@@ -53,6 +65,8 @@ public class SingleBankBaselineScorer {
     }
 
     public Set<String> getTrackedBankIds() {
-        return bankExtractors.keySet();
+        synchronized (bankExtractors) {
+            return new LinkedHashSet<>(bankExtractors.keySet());
+        }
     }
 }

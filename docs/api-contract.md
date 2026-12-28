@@ -1,6 +1,6 @@
 # MuleGuard API & WebSocket Contract (Phase 4)
 
-All endpoints operate strictly on **HMAC-SHA256 tokenized** account identifiers (`fromToken`, `toToken`) and `String bankId` (`BANK_A`, `BANK_B`, ...). Zero raw PII or account numbers cross the `com.muleguard.bank` boundary.
+Real-time cyberfraud and rapid mule-hopping interception API. All endpoints operate strictly on **HMAC-SHA256 tokenized** account identifiers (`fromToken`, `toToken`) and `String bankId` (`BANK_A`, `BANK_B`, ...). Zero raw PII or account numbers cross the `com.muleguard.bank` boundary.
 
 ---
 

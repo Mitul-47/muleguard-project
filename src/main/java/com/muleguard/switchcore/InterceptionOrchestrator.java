@@ -15,28 +15,40 @@ import com.muleguard.switchcore.DecisionPolicyService.PolicyDecision;
 import com.muleguard.switchcore.LiveGraphWebSocketPublisher.AlertMessage;
 import com.muleguard.switchcore.LiveGraphWebSocketPublisher.MetricsSnapshot;
 import jakarta.annotation.PostConstruct;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.DoubleAdder;
 
 /**
  * Central real-time interception orchestrator running Federated and Single-Bank
- * pipelines in parallel, applying {@link DecisionPolicyService}, persisting ONLY
- * {@code WATCH}/{@code FREEZE} audit cases to PostgreSQL, and publishing to WebSocket.
+ * pipelines in parallel, applying {@link DecisionPolicyService}, enforcing bounded
+ * {@code eventId} idempotency, persisting ONLY {@code WATCH}/{@code FREEZE} audit
+ * cases with DB-failure resilience, and publishing to WebSocket.
  */
 @Service
 public class InterceptionOrchestrator {
+
+    private static final Logger log = LoggerFactory.getLogger(InterceptionOrchestrator.class);
 
     public record InterceptionOutcome(
             String caseId,
             PolicyDecision policyDecision,
             RiskScoreResult singleBankResult,
-            long latencyMicros) {
+            long latencyMicros,
+            boolean idempotentReplay) {
+    }
+
+    private record CachedOutcome(InterceptionOutcome outcome, long cachedAtMs) {
     }
 
     private static final int LATENCY_RING_SIZE = 1024;
@@ -48,10 +60,13 @@ public class InterceptionOrchestrator {
     private final FrozenCaseRepository caseRepository;
     private final LiveGraphWebSocketPublisher wsPublisher;
     private final ObjectMapper objectMapper;
+    private final long idempotencyTtlMs;
+    private final Map<String, CachedOutcome> idempotencyCache;
 
     private final AtomicLong totalScored = new AtomicLong(0L);
     private final AtomicLong totalWatch = new AtomicLong(0L);
     private final AtomicLong totalFreeze = new AtomicLong(0L);
+    private final AtomicLong persistenceFailures = new AtomicLong(0L);
     private final AtomicLong caseSeq = new AtomicLong(0L);
     private final DoubleAdder amountInterceptedInr = new DoubleAdder();
     private final DoubleAdder amountLostSingleBankInr = new DoubleAdder();
@@ -83,6 +98,15 @@ public class InterceptionOrchestrator {
         this.caseRepository = caseRepository;
         this.wsPublisher = wsPublisher;
         this.objectMapper = new ObjectMapper();
+
+        int cacheSize = Math.max(100, properties.getSwitchcore().getIdempotencyCacheSize());
+        this.idempotencyTtlMs = Math.max(1L, properties.getSwitchcore().getIdempotencyTtlSeconds()) * 1000L;
+        this.idempotencyCache = Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, CachedOutcome> eldest) {
+                return size() > cacheSize;
+            }
+        });
     }
 
     @PostConstruct
@@ -93,6 +117,20 @@ public class InterceptionOrchestrator {
     }
 
     public InterceptionOutcome processEvent(TokenizedTransferEvent event) {
+        long nowMs = System.currentTimeMillis();
+        if (event.eventId() != null && !event.eventId().isBlank()) {
+            CachedOutcome cached = idempotencyCache.get(event.eventId());
+            if (cached != null && (nowMs - cached.cachedAtMs()) <= idempotencyTtlMs) {
+                InterceptionOutcome prev = cached.outcome();
+                return new InterceptionOutcome(
+                        prev.caseId(),
+                        prev.policyDecision(),
+                        prev.singleBankResult(),
+                        prev.latencyMicros(),
+                        true);
+            }
+        }
+
         long t0 = System.nanoTime();
 
         CompletableFuture<RiskScoreResult> singleBankFuture =
@@ -129,17 +167,23 @@ public class InterceptionOrchestrator {
             }
 
             if (caseRepository != null) {
-                caseRepository.save(new FrozenCaseEntity(
-                        caseId,
-                        event.eventId(),
-                        event.fromToken(),
-                        event.fromBank(),
-                        policyDecision.score(),
-                        policyDecision.decision().name(),
-                        toJsonQuietly(policyDecision.reasonCodes()),
-                        toJsonQuietly(policyDecision.topContributors()),
-                        policyDecision.decision() == RiskDecision.FREEZE ? event.amountInr() : 0.0,
-                        Instant.now()));
+                try {
+                    caseRepository.save(new FrozenCaseEntity(
+                            caseId,
+                            event.eventId(),
+                            event.fromToken(),
+                            event.fromBank(),
+                            policyDecision.score(),
+                            policyDecision.decision().name(),
+                            toJsonQuietly(policyDecision.reasonCodes()),
+                            toJsonQuietly(policyDecision.topContributors()),
+                            policyDecision.decision() == RiskDecision.FREEZE ? event.amountInr() : 0.0,
+                            Instant.now()));
+                } catch (RuntimeException ex) {
+                    persistenceFailures.incrementAndGet();
+                    log.warn("Case persistence fallback triggered for caseId={}, eventId={}, errorType={}",
+                            caseId, event.eventId(), ex.getClass().getSimpleName());
+                }
             }
 
             if (wsPublisher != null) {
@@ -164,7 +208,12 @@ public class InterceptionOrchestrator {
             wsPublisher.publishNormalTransferSampled(event);
         }
 
-        return new InterceptionOutcome(caseId, policyDecision, singleBankResult, elapsedNs / 1_000L);
+        InterceptionOutcome outcome = new InterceptionOutcome(
+                caseId, policyDecision, singleBankResult, elapsedNs / 1_000L, false);
+        if (event.eventId() != null && !event.eventId().isBlank()) {
+            idempotencyCache.put(event.eventId(), new CachedOutcome(outcome, nowMs));
+        }
+        return outcome;
     }
 
     public MetricsSnapshot snapshotMetrics() {
@@ -178,6 +227,10 @@ public class InterceptionOrchestrator {
                 computeP99LatencyMs(),
                 federatedExtractor.getActiveEdgeCount(),
                 System.currentTimeMillis());
+    }
+
+    public long getPersistenceFailures() {
+        return persistenceFailures.get();
     }
 
     public TemporalGraphExtractor getFederatedExtractor() {

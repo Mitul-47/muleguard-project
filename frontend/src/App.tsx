@@ -163,16 +163,17 @@ export default function App() {
           <div className="live-dot" />
           <div>
             <div style={{ fontSize: 18, fontWeight: 700, letterSpacing: '-0.02em' }}>
-              MuleGuard Interception Queue
+              MuleGuard · Cyberfraud &amp; Mule-Hopping Defense
             </div>
             <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-              {wsConnected ? 'STOMP Live Stream' : 'Connecting to /ws…'} · Cross-Bank Privacy Bridge
+              {wsConnected ? 'STOMP Live Stream' : 'Connecting to /ws…'} · Active Hop Window: 30 min · Cross-Bank Privacy Bridge
             </div>
           </div>
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 24, alignItems: 'center' }}>
-          <Metric label="Intercepted" value={formatInr(metrics?.amountInterceptedInr ?? 0)} accent />
+          <Metric label="₹ Intercepted (Cross-Bank)" value={formatInr(metrics?.amountInterceptedInr ?? 0)} accent />
+          <Metric label="₹ Lost (Single-Bank Blind Spot)" value={formatInr(metrics?.amountLostSingleBankInr ?? 0)} />
           <Metric label="FREEZE" value={String(metrics?.totalFreeze ?? 0)} />
           <Metric label="WATCH" value={String(metrics?.totalWatch ?? 0)} />
           <Metric label="p99 Latency" value={`${(metrics?.p99LatencyMs ?? 0).toFixed(2)} ms`} />
@@ -208,7 +209,7 @@ export default function App() {
             }}
           >
             <span style={{ fontWeight: 600, fontSize: 14 }}>
-              Live Alerts ({filteredAlerts.length})
+              Mid-Flight Interception Queue ({filteredAlerts.length})
             </span>
             <div style={{ display: 'flex', gap: 6 }}>
               {(['ALL', 'FREEZE', 'WATCH'] as const).map((tier) => (
@@ -321,6 +322,7 @@ export default function App() {
                 </span>
                 {selectedAlert.overridden && (
                   <span
+                    title="Automatic FREEZE stepped down to WATCH by auditable policy rule"
                     style={{
                       fontSize: 11,
                       fontWeight: 600,
@@ -330,7 +332,7 @@ export default function App() {
                       color: 'var(--warn-ink)',
                     }}
                   >
-                    Policy Override Applied
+                    Policy Override: Stepped Down to WATCH
                   </span>
                 )}
               </div>

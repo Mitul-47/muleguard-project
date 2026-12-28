@@ -1,6 +1,6 @@
 # MuleGuard Benchmarks (v2 Baseline)
 
-MuleGuard is a real-time, privacy-preserving cross-bank graph engine for intercepting instant-payment cyberfraud (UPI/IMPS) inside the first 30 minutes of automated mule layering.
+MuleGuard is a real-time, privacy-preserving cross-bank graph engine for **mid-flight cyberfraud and rapid mule-hopping interception** (UPI/IMPS) inside the first 30 minutes of automated layering.
 
 ---
 
@@ -12,7 +12,7 @@ MuleGuard is a real-time, privacy-preserving cross-bank graph engine for interce
  **E2E Scenarios** | `Normal Baseline = 0.4108 (ALLOW)`, `Legit 2% Payout = 0.0001 (ALLOW)`, `₹1L Smurfing = 0.9990 (FREEZE)`, `₹5L Smurfing = 0.9987 (FREEZE)` |
 | **Red-Team In-Window (Scenarios 1–6 vs. 65,316 benign)** | `WATCH (>= 0.60)`: **94.4% Recall / 88.1% Precision** · `FREEZE (>= 0.85)`: **78.6% Recall / 93.4% Precision** |
 | **Background Benign FPR (`65,000` edges)** | `0.0108%` (`WATCH`, 7 FP) · `0.0046%` (`FREEZE`, 3 FP) |
-| **External Out-of-Domain FPR (`SAML-D.csv`)** | `0.0000%` false alerts across `731,794` electronic benign rows (first 1M rows) |
+| **External Out-of-Domain FPR (`SAML-D.csv`)** | `0.0000%` false alerts across `731,794` electronic benign rows (out-of-domain slow bank-wire AML stress test) |
 
 ---
 
@@ -53,7 +53,7 @@ Evaluated via [`RedTeamAdversarialEvaluator`] on `68,553` chronologically sorted
 
 ### Key Feature Engineering Updates [`TemporalGraphExtractor`]
 - **Outbound-Only `dormancy_gap_sec`:** Tracks `lastOutboundActivityEpoch` on `fromToken` only so inbound fan-in transfers (`SRC -> MULE`) do not reset a dormant mule's `864000.0s` dormancy gap before its first outbound hop.
-- **Outbound-Focused `distinct_banks`:** Tracks `edge.fromBank()`, `edge.toBank()`, and outbound `uOut` receiver banks rather than inflating `distinct_banks` with all inbound customer payer banks.
+- **Outbound-Focused `distinct_banks`:** Tracks cross-bank hop spread (`edge.fromBank()`, `edge.toBank()`, and outbound `uOut` receiver banks) rather than inflating `distinct_banks` with all inbound customer payer banks.
 
 ### Training Setup & Held-Out Chronological Test Split
 - **Dataset:** `140,352` chronological transfers across 8 banks over 14 simulated days (`train = 83,976`, `val = 28,145`, `test = 28,231`), streamed through `TemporalGraphExtractor(1800, 3, 2000.0)`.
@@ -85,4 +85,5 @@ Evaluated via [`RedTeamAdversarialEvaluator`] on `68,553` chronologically sorted
   - Legitimate 2% Large Payouts (`₹75,000–₹2,50,000`): `0.0001` (`ALLOW`)
   - `₹1,00,000` Smurfing Burst (max): `0.9990` (`FREEZE`) — `forward_ratio (+6.1164)`, `log_amount_to_window_median (+2.2017)`, `pass_through_sec (+1.7147)`
   - `₹5,00,000` Smurfing Burst (max): `0.9987` (`FREEZE`) — `forward_ratio (+6.0594)`, `log_amount_to_window_median (+2.2088)`, `pass_through_sec (+1.6818)`
+- **External `SAML-D.csv` Out-of-Domain False-Positive Stress Test (`EvaluateSamlD`):** Evaluates slow multi-day bank-wire AML data vs. sub-30-minute cyberfraud. On the first `1,000,000` rows (`267,646` Cash/Cheque skipped, `732,354` electronic rows scored including `731,794` benign), `BenignFPR = 0.0000%` (`0` false positives at both `0.60` and `0.85`).
 

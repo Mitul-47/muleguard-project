@@ -1,0 +1,186 @@
+package com.muleguard;
+
+import com.muleguard.bank.SingleBankBaselineScorer;
+import com.muleguard.config.MuleGuardProperties;
+import com.muleguard.ml.MuleRiskScorer;
+import com.muleguard.ml.RiskDecision;
+import com.muleguard.privacy.TokenizedTransferEvent;
+import com.muleguard.switchcore.ApiKeyAuthFilter;
+import com.muleguard.switchcore.DecisionPolicyService;
+import com.muleguard.switchcore.FrozenCaseRepository;
+import com.muleguard.switchcore.InterceptionOrchestrator;
+import com.muleguard.switchcore.InterceptionOrchestrator.InterceptionOutcome;
+import com.muleguard.switchcore.ScoreRestController;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.http.MediaType;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+class Phase5HardeningAndResilienceTest {
+
+    private MuleRiskScorer scorer;
+
+    @BeforeEach
+    void setUp() {
+        scorer = new MuleRiskScorer("classpath:mule_xgb.json", 0.60, 0.85);
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (scorer != null) {
+            scorer.close();
+        }
+    }
+
+    @Test
+    void duplicateEventIdReturnsCachedIdempotentOutcomeWithoutDoubleCountingOrSaving() {
+        MuleGuardProperties props = new MuleGuardProperties();
+        SingleBankBaselineScorer singleBank = new SingleBankBaselineScorer(scorer, props);
+        DecisionPolicyService policy = new DecisionPolicyService(props);
+        FrozenCaseRepository repo = Mockito.mock(FrozenCaseRepository.class);
+        when(repo.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        InterceptionOrchestrator orchestrator = new InterceptionOrchestrator(
+                props, scorer, singleBank, policy, repo, null);
+
+        // Seed rapid fan-in + outbound hop that triggers FREEZE
+        long t = 1_750_000_000L;
+        String mule = "tok_idem_mule";
+        for (int i = 0; i < 6; i++) {
+            orchestrator.processEvent(new TokenizedTransferEvent(
+                    "IDEM-IN-" + i, "tok_src_" + i, mule,
+                    "BANK_" + (char) ('B' + i), "BANK_A", 15_000.0, "UPI", t + i));
+        }
+
+        TokenizedTransferEvent outEvent = new TokenizedTransferEvent(
+                "IDEM-OUT-1", mule, "tok_collector",
+                "BANK_A", "BANK_B", 45_000.0, "IMPS", t + 8);
+
+        InterceptionOutcome first = orchestrator.processEvent(outEvent);
+        long scoredAfterFirst = orchestrator.snapshotMetrics().totalScored();
+        double interceptedAfterFirst = orchestrator.snapshotMetrics().amountInterceptedInr();
+
+        InterceptionOutcome replay = orchestrator.processEvent(outEvent);
+
+        assertFalse(first.idempotentReplay());
+        assertTrue(replay.idempotentReplay());
+        assertEquals(first.caseId(), replay.caseId());
+        assertEquals(first.policyDecision().decision(), replay.policyDecision().decision());
+        assertEquals(first.policyDecision().score(), replay.policyDecision().score());
+        assertEquals(scoredAfterFirst, orchestrator.snapshotMetrics().totalScored());
+        assertEquals(interceptedAfterFirst, orchestrator.snapshotMetrics().amountInterceptedInr());
+        verify(repo, times(first.policyDecision().decision() == RiskDecision.ALLOW ? 0 : 1)).save(any());
+    }
+
+    @Test
+    void persistenceFailureDoesNotCrashInlineScoring() {
+        MuleGuardProperties props = new MuleGuardProperties();
+        SingleBankBaselineScorer singleBank = new SingleBankBaselineScorer(scorer, props);
+        DecisionPolicyService policy = new DecisionPolicyService(props);
+        FrozenCaseRepository repo = Mockito.mock(FrozenCaseRepository.class);
+        when(repo.save(any())).thenThrow(new DataAccessResourceFailureException("Simulated Postgres outage"));
+
+        InterceptionOrchestrator orchestrator = new InterceptionOrchestrator(
+                props, scorer, singleBank, policy, repo, null);
+
+        long t = 1_750_000_000L;
+        String mule = "tok_db_fail_mule";
+        for (int i = 0; i < 6; i++) {
+            orchestrator.processEvent(new TokenizedTransferEvent(
+                    "DBF-IN-" + i, "tok_src_" + i, mule,
+                    "BANK_" + (char) ('B' + i), "BANK_A", 20_000.0, "UPI", t + i));
+        }
+
+        InterceptionOutcome outcome = orchestrator.processEvent(new TokenizedTransferEvent(
+                "DBF-OUT-1", mule, "tok_collector",
+                "BANK_A", "BANK_B", 50_000.0, "IMPS", t + 8));
+
+        assertEquals(RiskDecision.FREEZE, outcome.policyDecision().decision());
+        assertTrue(orchestrator.getPersistenceFailures() >= 1L);
+    }
+
+    @Test
+    void singleBankBaselineScorerBoundsTrackedBanks() {
+        MuleGuardProperties props = new MuleGuardProperties();
+        props.getSwitchcore().setMaxTrackedSingleBanks(8);
+        SingleBankBaselineScorer singleBank = new SingleBankBaselineScorer(scorer, props);
+
+        for (int i = 0; i < 20; i++) {
+            singleBank.scoreLocalView(new TokenizedTransferEvent(
+                    "SB-" + i, "tok_u", "tok_v", "BANK_DYN_" + i, "BANK_Z", 500.0, "UPI", 1_750_000_000L + i));
+        }
+        assertEquals(8, singleBank.getTrackedBankIds().size());
+    }
+
+    @Test
+    void apiKeyFilterGuardsV1ScoreWhenEnabled() throws Exception {
+        MuleGuardProperties props = new MuleGuardProperties();
+        props.getSecurity().setRequireApiKey(true);
+        props.getSecurity().setApiKey("secret-phase5-key");
+
+        SingleBankBaselineScorer singleBank = new SingleBankBaselineScorer(scorer, props);
+        DecisionPolicyService policy = new DecisionPolicyService(props);
+        InterceptionOrchestrator orchestrator = new InterceptionOrchestrator(
+                props, scorer, singleBank, policy, null, null);
+        ScoreRestController controller = new ScoreRestController(orchestrator, scorer);
+
+        ApiKeyAuthFilter filter = new ApiKeyAuthFilter(props, new MockEnvironment());
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller)
+                .addFilters(filter)
+                .build();
+
+        String payload = """
+                {
+                  "eventId": "TX-AUTH-1",
+                  "fromToken": "tok_a",
+                  "toToken": "tok_b",
+                  "fromBank": "BANK_A",
+                  "toBank": "BANK_B",
+                  "amountInr": 1200.0,
+                  "epochSec": 1750000000
+                }
+                """;
+
+        // Health remains accessible without key
+        mvc.perform(get("/api/v1/health"))
+                .andExpect(status().isOk());
+
+        // Missing or wrong key -> 401
+        mvc.perform(post("/api/v1/score")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error").value("Unauthorized"));
+
+        mvc.perform(post("/api/v1/score")
+                        .header(ApiKeyAuthFilter.HEADER_NAME, "wrong-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isUnauthorized());
+
+        // Valid key -> 200
+        mvc.perform(post("/api/v1/score")
+                        .header(ApiKeyAuthFilter.HEADER_NAME, "secret-phase5-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.eventId").value("TX-AUTH-1"));
+    }
+}

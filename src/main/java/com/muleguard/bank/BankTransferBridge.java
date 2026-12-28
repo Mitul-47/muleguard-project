@@ -9,8 +9,9 @@ import com.muleguard.switchcore.InterceptionOrchestrator.InterceptionOutcome;
 import jakarta.annotation.PostConstruct;
 import org.springframework.stereotype.Service;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Privacy-preserving bridge inside {@code com.muleguard.bank} that tokenizes
@@ -24,10 +25,18 @@ public class BankTransferBridge {
     private record AccountRef(String bankId, String accountId) {
     }
 
+    private static final int MAX_TOKEN_DIRECTORY_SIZE = 100_000;
+
     private final BankLedgerService ledgerService;
     private final HmacTokenizer tokenizer;
     private final InterceptionOrchestrator orchestrator;
-    private final Map<String, AccountRef> tokenDirectory = new ConcurrentHashMap<>();
+    private final Map<String, AccountRef> tokenDirectory = Collections.synchronizedMap(
+            new LinkedHashMap<>(1024, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, AccountRef> eldest) {
+                    return size() > MAX_TOKEN_DIRECTORY_SIZE;
+                }
+            });
 
     public BankTransferBridge(
             BankLedgerService ledgerService,

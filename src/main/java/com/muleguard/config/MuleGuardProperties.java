@@ -15,6 +15,9 @@ public class MuleGuardProperties {
     private Ml ml = new Ml();
     private Privacy privacy = new Privacy();
     private Policy policy = new Policy();
+    private Security security = new Security();
+    private Cors cors = new Cors();
+    private Switchcore switchcore = new Switchcore();
 
     public Sim getSim() {
         return sim;
@@ -62,6 +65,30 @@ public class MuleGuardProperties {
 
     public void setPolicy(Policy policy) {
         this.policy = policy;
+    }
+
+    public Security getSecurity() {
+        return security;
+    }
+
+    public void setSecurity(Security security) {
+        this.security = security;
+    }
+
+    public Cors getCors() {
+        return cors;
+    }
+
+    public void setCors(Cors cors) {
+        this.cors = cors;
+    }
+
+    public Switchcore getSwitchcore() {
+        return switchcore;
+    }
+
+    public void setSwitchcore(Switchcore switchcore) {
+        this.switchcore = switchcore;
     }
 
     public static class Sim {
@@ -340,6 +367,70 @@ public class MuleGuardProperties {
 
         public void setAllowlistedPayees(java.util.List<String> allowlistedPayees) {
             this.allowlistedPayees = allowlistedPayees;
+        }
+    }
+
+    public static class Security {
+        private boolean requireApiKey = false;
+        private String apiKey = "";
+
+        public boolean isRequireApiKey() {
+            return requireApiKey;
+        }
+
+        public void setRequireApiKey(boolean requireApiKey) {
+            this.requireApiKey = requireApiKey;
+        }
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey;
+        }
+    }
+
+    public static class Cors {
+        private java.util.List<String> allowedOrigins =
+                new java.util.ArrayList<>(java.util.List.of("http://localhost:5173", "http://127.0.0.1:5173"));
+
+        public java.util.List<String> getAllowedOrigins() {
+            return allowedOrigins;
+        }
+
+        public void setAllowedOrigins(java.util.List<String> allowedOrigins) {
+            this.allowedOrigins = allowedOrigins;
+        }
+    }
+
+    public static class Switchcore {
+        private int idempotencyCacheSize = 10_000;
+        private long idempotencyTtlSeconds = 300L;
+        private int maxTrackedSingleBanks = 64;
+
+        public int getIdempotencyCacheSize() {
+            return idempotencyCacheSize;
+        }
+
+        public void setIdempotencyCacheSize(int idempotencyCacheSize) {
+            this.idempotencyCacheSize = idempotencyCacheSize;
+        }
+
+        public long getIdempotencyTtlSeconds() {
+            return idempotencyTtlSeconds;
+        }
+
+        public void setIdempotencyTtlSeconds(long idempotencyTtlSeconds) {
+            this.idempotencyTtlSeconds = idempotencyTtlSeconds;
+        }
+
+        public int getMaxTrackedSingleBanks() {
+            return maxTrackedSingleBanks;
+        }
+
+        public void setMaxTrackedSingleBanks(int maxTrackedSingleBanks) {
+            this.maxTrackedSingleBanks = maxTrackedSingleBanks;
         }
     }
 }
