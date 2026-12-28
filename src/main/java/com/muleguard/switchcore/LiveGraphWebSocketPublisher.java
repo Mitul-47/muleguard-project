@@ -43,6 +43,7 @@ public class LiveGraphWebSocketPublisher {
             List<String> reasonCodes,
             List<FeatureContribution> topContributors,
             boolean overridden,
+            boolean seedLeg,
             long epochSec) {
     }
 

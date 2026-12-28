@@ -25,9 +25,9 @@ public class CaseQueryRestController {
     @GetMapping
     public List<FrozenCaseEntity> listCases(@RequestParam(required = false) String decision) {
         if (decision != null && !decision.isBlank()) {
-            return caseRepository.findTop100ByDecisionOrderByCreatedAtDesc(decision.trim().toUpperCase());
+            return caseRepository.findTop100ByDecisionOrderByCreatedAtDescIdDesc(decision.trim().toUpperCase());
         }
-        return caseRepository.findTop100ByOrderByCreatedAtDesc();
+        return caseRepository.findTop100ByOrderByCreatedAtDescIdDesc();
     }
 
     @GetMapping("/{caseId}")

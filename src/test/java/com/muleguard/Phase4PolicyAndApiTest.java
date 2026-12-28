@@ -123,7 +123,7 @@ class Phase4PolicyAndApiTest {
         DecisionPolicyService policy = new DecisionPolicyService(props);
         FrozenCaseRepository repo = Mockito.mock(FrozenCaseRepository.class);
         when(repo.save(any())).thenAnswer(inv -> inv.getArgument(0));
-        when(repo.findTop100ByDecisionOrderByCreatedAtDesc("FREEZE")).thenReturn(List.of(
+        when(repo.findTop100ByDecisionOrderByCreatedAtDescIdDesc("FREEZE")).thenReturn(List.of(
                 new FrozenCaseEntity("CASE-1", "TX-1", "tok_1", "BANK_A", 0.95f, "FREEZE",
                         "[\"SCORE_ABOVE_FREEZE_THRESHOLD\"]", "[]", 25000.0, Instant.now())));
         when(repo.findByCaseId("CASE-1")).thenReturn(Optional.of(

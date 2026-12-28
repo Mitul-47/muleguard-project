@@ -166,6 +166,8 @@ public class InterceptionOrchestrator {
                 }
             }
 
+            boolean isSeedLeg = fv.get(FeatureVector.IDX_PASS_THROUGH_SEC) < 0.0f
+                    && event.amountInr() >= 100_000.0;
             if (caseRepository != null) {
                 try {
                     caseRepository.save(new FrozenCaseEntity(
@@ -173,6 +175,9 @@ public class InterceptionOrchestrator {
                             event.eventId(),
                             event.fromToken(),
                             event.fromBank(),
+                            event.toBank(),
+                            event.rail(),
+                            isSeedLeg,
                             policyDecision.score(),
                             policyDecision.decision().name(),
                             toJsonQuietly(policyDecision.reasonCodes()),
@@ -202,6 +207,7 @@ public class InterceptionOrchestrator {
                         policyDecision.reasonCodes(),
                         policyDecision.topContributors(),
                         policyDecision.overridden(),
+                        isSeedLeg,
                         event.epochSec()));
             }
         } else if (wsPublisher != null) {

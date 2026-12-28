@@ -78,52 +78,60 @@ public class RedTeamAttackService {
         int chunks = totalAmount.compareTo(BigDecimal.valueOf(200_000L)) >= 0 ? 15 : 10;
         List<BigDecimal> chunkAmounts = splitWithJitter(totalAmount, chunks, 0.20, ThreadLocalRandom.current());
 
-        String muleBank = pickBank(banks, preferredBank, 0);
-        String collectorBank = pickDifferentBank(banks, muleBank);
-        BankAccount mule = pickActiveAccount(muleBank, BigDecimal.ZERO);
-        BankAccount collector = pickActiveAccount(collectorBank, BigDecimal.ZERO);
+        String originBank = pickBank(banks, preferredBank, 0);
+        String muleBank = pickDifferentBank(banks, originBank);
+        BankAccount origin = pickActiveAccount(originBank, totalAmount);
+        BankAccount mule = pickActiveAccount(muleBank, BigDecimal.ZERO, origin);
+
+        List<String> targetBanks = new ArrayList<>();
+        for (String b : banks) {
+            if (!b.equals(muleBank)) {
+                targetBanks.add(b);
+            }
+        }
+        if (targetBanks.isEmpty()) {
+            targetBanks.add(muleBank);
+        }
 
         List<String> eventIds = new ArrayList<>();
         Set<String> banksInvolved = new LinkedHashSet<>();
-        BigDecimal executedTotal = BigDecimal.ZERO;
         int executed = 0;
         int blocked = 0;
 
-        // Fan-in: multiple source accounts across banks send jittered chunks to the mule
-        for (int i = 0; i < chunks; i++) {
-            BigDecimal chunkAmt = chunkAmounts.get(i);
-            String srcBank = banks.get(i % banks.size());
-            BankAccount src = pickActiveAccount(srcBank, chunkAmt, mule);
-            if (src == null) {
-                continue;
-            }
-            TransferResult res = ledgerService.executeTransfer(
-                    src.getBankId(), src.getAccountId(),
+        // Seed transfer: origin funds the mule across banks via IMPS
+        if (origin != null && mule != null) {
+            TransferResult seed = ledgerService.executeTransfer(
+                    origin.getBankId(), origin.getAccountId(),
                     mule.getBankId(), mule.getAccountId(),
-                    chunkAmt, "UPI");
-            eventIds.add(res.eventId());
-            banksInvolved.add(src.getBankId());
+                    totalAmount, "IMPS");
+            eventIds.add(seed.eventId());
+            banksInvolved.add(origin.getBankId());
             banksInvolved.add(mule.getBankId());
-            if (res.status() == TransferStatus.SUCCESS) {
+            if (seed.status() == TransferStatus.SUCCESS) {
                 executed++;
-                executedTotal = executedTotal.add(chunkAmt);
-            } else if (res.status() == TransferStatus.BLOCKED_FROZEN) {
+            } else if (seed.status() == TransferStatus.BLOCKED_FROZEN) {
                 blocked++;
             }
         }
 
-        // Hop #2: Mule attempts to forward aggregated funds to collector across banks
-        BigDecimal forwardAmt = executedTotal.min(mule.getBalance());
-        if (forwardAmt.compareTo(BigDecimal.ZERO) > 0) {
-            TransferResult hop2 = ledgerService.executeTransfer(
+        // Scatter fan-out: mule rapidly splits jittered legs across other banks (zero self-loops)
+        for (int i = 0; i < chunks; i++) {
+            BigDecimal legAmt = chunkAmounts.get(i);
+            String dstBank = targetBanks.get(i % targetBanks.size());
+            BankAccount collector = pickActiveAccount(dstBank, BigDecimal.ZERO, mule);
+            if (mule == null || collector == null) {
+                continue;
+            }
+            TransferResult res = ledgerService.executeTransfer(
                     mule.getBankId(), mule.getAccountId(),
                     collector.getBankId(), collector.getAccountId(),
-                    forwardAmt, "IMPS");
-            eventIds.add(hop2.eventId());
+                    legAmt, "UPI");
+            eventIds.add(res.eventId());
+            banksInvolved.add(mule.getBankId());
             banksInvolved.add(collector.getBankId());
-            if (hop2.status() == TransferStatus.SUCCESS) {
+            if (res.status() == TransferStatus.SUCCESS) {
                 executed++;
-            } else if (hop2.status() == TransferStatus.BLOCKED_FROZEN) {
+            } else if (res.status() == TransferStatus.BLOCKED_FROZEN) {
                 blocked++;
             }
         }
@@ -136,8 +144,8 @@ public class RedTeamAttackService {
                 blocked,
                 List.copyOf(banksInvolved),
                 eventIds,
-                "Smurfing fan-in (" + chunks + " jittered chunks summing to ₹" + totalAmount + ") into "
-                        + mule.getBankId() + " -> " + collector.getBankId());
+                "Smurfing seed ₹" + totalAmount + " (" + originBank + " -> " + muleBank
+                        + ") + " + chunks + " jittered fan-out legs across " + targetBanks.size() + " banks");
     }
 
     /**

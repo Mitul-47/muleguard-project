@@ -24,6 +24,7 @@ interface AlertItem {
   reasonCodes: string[];
   topContributors: FeatureContribution[];
   overridden: boolean;
+  seedLeg: boolean;
   epochSec: number;
 }
 
@@ -32,11 +33,41 @@ interface MetricsSnapshot {
   totalWatch: number;
   totalFreeze: number;
   amountInterceptedInr: number;
-  amountLostSingleBankInr: number;
   currentTps: number;
   p99LatencyMs: number;
   activeWindowEdges: number;
 }
+
+const REASON_TOOLTIPS: Record<string, string> = {
+  SCORE_ABOVE_FREEZE_THRESHOLD: 'Risk score crossed the automatic freeze threshold (0.85+)',
+  SCORE_ABOVE_WATCH_THRESHOLD: 'Risk score entered the elevated watch band (0.60–0.84)',
+  SCORE_BELOW_WATCH_THRESHOLD: 'Risk score stayed within normal bounds',
+  HIGH_FORWARD_RATIO: 'High share of incoming money sent right back out',
+  RAPID_PASS_THROUGH: 'Quick relay: funds moved out within minutes of arrival',
+  MULTI_BANK_FAN_OUT: 'Cross-bank hop spread across 3 or more banks',
+  DORMANT_ACCOUNT_WAKEUP: 'Previously quiet account suddenly moved funds',
+  SHORT_CYCLE_DETECTED: 'Circular loop detected back toward origin',
+  ESCALATED_REPEATED_WATCH: 'Repeated suspicious hops in 30 min escalated to Freeze',
+  ALLOWLISTED_PAYEE: 'Payee is allowlisted — stepped down from Freeze to Watch',
+  BELOW_MIN_AUTO_FREEZE_VOLUME: 'Amount below minimum auto-freeze floor — stepped down to Watch',
+  RAPID_COLLECTOR_STEP_DOWN: 'High inbound / low outbound collector profile — stepped down to Watch',
+};
+
+const FEATURE_PLAIN_LABELS: Record<string, string> = {
+  forward_ratio: 'Share of incoming ₹ forwarded out',
+  pass_through_sec: 'Seconds between receiving and sending',
+  distinct_banks: 'Banks touched in this hop chain',
+  dormancy_gap_sec: 'Time since account last sent money',
+  log_amount_to_window_median: 'Amount size vs. typical live transfer',
+  u_in_count: 'Recent incoming transfers to sender',
+  u_out_count: 'Recent outgoing transfers from sender',
+  u_unique_senders: 'Distinct people who paid sender',
+  u_unique_receivers: 'Distinct receivers paid by sender',
+  v_in_count: 'Recent incoming transfers to receiver',
+  sender_amount_ratio: 'Amount vs. sender’s past average',
+  is_cross_bank: 'Cross-bank transfer (1 = yes)',
+  has_short_cycle: 'Circular money loop detected',
+};
 
 const formatInr = (n: number) =>
   new Intl.NumberFormat('en-IN', {
@@ -48,11 +79,13 @@ const formatInr = (n: number) =>
 export default function App() {
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [filter, setFilter] = useState<'ALL' | 'FREEZE' | 'WATCH'>('ALL');
+  const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<MetricsSnapshot | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [simRunning, setSimRunning] = useState(true);
   const [attackBusy, setAttackBusy] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
 
   useEffect(() => {
     fetch('/api/v1/metrics')
@@ -72,15 +105,16 @@ export default function App() {
           fromToken: String(row.frozenToken ?? ''),
           toToken: '—',
           fromBank: String(row.bankId ?? ''),
-          toBank: '—',
+          toBank: String(row.destinationBank ?? '—'),
           amountInr: Number(row.amountInterceptedInr ?? 0),
-          rail: 'IMPS',
-          decision: (String(row.decision ?? 'WATCH') as RiskDecision),
+          rail: String(row.rail ?? 'IMPS'),
+          decision: String(row.decision ?? 'WATCH') as RiskDecision,
           tier: String(row.decision ?? 'WATCH'),
           score: Number(row.riskScore ?? 0),
           reasonCodes: safeParseArray<string>(row.reasonCodesJson),
           topContributors: safeParseArray<FeatureContribution>(row.topReasonsJson),
           overridden: false,
+          seedLeg: Boolean(row.seedLeg),
           epochSec: Math.floor(Date.parse(String(row.createdAt ?? new Date().toISOString())) / 1000),
         }));
         setAlerts(mapped);
@@ -96,7 +130,10 @@ export default function App() {
         setWsConnected(true);
         client.subscribe('/topic/alerts', (msg) => {
           const alert = JSON.parse(msg.body) as AlertItem;
-          setAlerts((prev) => [alert, ...prev].slice(0, 150));
+          setAlerts((prev) => {
+            if (prev.some((p) => p.caseId === alert.caseId)) return prev;
+            return [alert, ...prev].slice(0, 150);
+          });
           setSelectedId((cur) => cur ?? alert.caseId);
         });
         client.subscribe('/topic/metrics', (msg) => {
@@ -111,10 +148,39 @@ export default function App() {
     };
   }, []);
 
+  // Derive KPIs & breakdown strictly from the unified alerts list so counts never drift
+  const kpi = useMemo(() => {
+    let frozenCount = 0;
+    let watchCount = 0;
+    let stoppedInr = 0;
+    const byBank = new Map<string, number>();
+
+    for (const a of alerts) {
+      if (a.decision === 'FREEZE') {
+        frozenCount++;
+        stoppedInr += a.amountInr;
+        byBank.set(a.fromBank, (byBank.get(a.fromBank) ?? 0) + a.amountInr);
+      } else if (a.decision === 'WATCH') {
+        watchCount++;
+      }
+    }
+    const bankRows = Array.from(byBank.entries()).sort((a, b) => b[1] - a[1]);
+    return { frozenCount, watchCount, stoppedInr, bankRows };
+  }, [alerts]);
+
   const filteredAlerts = useMemo(() => {
-    if (filter === 'ALL') return alerts;
-    return alerts.filter((a) => a.decision === filter);
-  }, [alerts, filter]);
+    const q = search.trim().toLowerCase();
+    return alerts.filter((a) => {
+      if (filter !== 'ALL' && a.decision !== filter) return false;
+      if (!q) return true;
+      return (
+        a.caseId.toLowerCase().includes(q) ||
+        a.fromBank.toLowerCase().includes(q) ||
+        a.toBank.toLowerCase().includes(q) ||
+        a.fromToken.toLowerCase().includes(q)
+      );
+    });
+  }, [alerts, filter, search]);
 
   const selectedAlert = useMemo(
     () => filteredAlerts.find((a) => a.caseId === selectedId) ?? filteredAlerts[0] ?? null,
@@ -142,44 +208,43 @@ export default function App() {
     }
   };
 
+  const copyValue = (key: string, val: string) => {
+    navigator.clipboard?.writeText(val).catch(() => {});
+    setCopiedField(key);
+    setTimeout(() => setCopiedField(null), 1200);
+  };
+
+  const totalCases = kpi.frozenCount + kpi.watchCount;
+  const freezePct = totalCases > 0 ? Math.round((kpi.frozenCount / totalCases) * 100) : 0;
+
   return (
-    <div style={{ maxWidth: 1280, margin: '0 auto', padding: '24px 20px' }}>
-      {/* Top Focal Status & Metrics Bar */}
+    <div style={{ width: '100%', maxWidth: 1400, margin: '0 auto', padding: '22px 24px 36px' }}>
+      {/* Top Header & Action Controls */}
       <header
+        className="glass-card"
         style={{
           display: 'flex',
           flexWrap: 'wrap',
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 16,
-          background: 'var(--bg-panel)',
-          border: '1px solid var(--border-hairline)',
-          borderRadius: 12,
-          padding: '16px 20px',
-          marginBottom: 20,
+          padding: '16px 22px',
+          marginBottom: 16,
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <div className="live-dot" />
           <div>
-            <div style={{ fontSize: 18, fontWeight: 700, letterSpacing: '-0.02em' }}>
+            <h1 className="display-font" style={{ margin: 0, fontSize: 20, fontWeight: 700, letterSpacing: '-0.02em' }}>
               MuleGuard · Cyberfraud &amp; Mule-Hopping Defense
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-              {wsConnected ? 'STOMP Live Stream' : 'Connecting to /ws…'} · Active Hop Window: 30 min · Cross-Bank Privacy Bridge
+            </h1>
+            <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', marginTop: 2 }}>
+              {wsConnected ? 'Live Switch Stream' : 'Connecting to /ws…'} · Active Hop Window: 30 min · Zero-PII Tokenized
             </div>
           </div>
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 24, alignItems: 'center' }}>
-          <Metric label="₹ Intercepted (Cross-Bank)" value={formatInr(metrics?.amountInterceptedInr ?? 0)} accent />
-          <Metric label="₹ Lost (Single-Bank Blind Spot)" value={formatInr(metrics?.amountLostSingleBankInr ?? 0)} />
-          <Metric label="FREEZE" value={String(metrics?.totalFreeze ?? 0)} />
-          <Metric label="WATCH" value={String(metrics?.totalWatch ?? 0)} />
-          <Metric label="p99 Latency" value={`${(metrics?.p99LatencyMs ?? 0).toFixed(2)} ms`} />
-        </div>
-
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 10 }}>
           <button onClick={toggleSim} style={secondaryBtnStyle}>
             {simRunning ? 'Pause Sim' : 'Resume Sim'}
           </button>
@@ -189,35 +254,77 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Workspace: Alert Queue + TreeSHAP Inspector */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 20, alignItems: 'start' }}>
-        <section
-          style={{
-            background: 'var(--bg-panel)',
-            border: '1px solid var(--border-hairline)',
-            borderRadius: 12,
-            overflow: 'hidden',
-          }}
-        >
+      {/* Top KPI Ribbon (Strict Data Integrity) */}
+      <section className="kpi-grid" style={{ marginBottom: 8 }}>
+        <KpiCard
+          label="MONEY STOPPED & SAVED"
+          value={formatInr(kpi.stoppedInr)}
+          sub="Blocked mid-flight before funds could move further"
+          accent
+        />
+        <KpiCard
+          label="FROZEN (BLOCKED)"
+          value={String(kpi.frozenCount)}
+          sub="Accounts halted automatically at ≥ 0.85 or repeated watch"
+          tone="danger"
+        />
+        <KpiCard
+          label="WATCHING (FLAGGED)"
+          value={String(kpi.watchCount)}
+          sub="Elevated 0.60–0.84 alerts held for monitoring"
+          tone="warn"
+        />
+        <KpiCard
+          label="P99 LATENCY"
+          value={metrics && metrics.totalScored > 0 ? `${metrics.p99LatencyMs.toFixed(2)} ms` : '—'}
+          sub={metrics && metrics.totalScored > 0 ? `${metrics.totalScored.toLocaleString('en-IN')} transfers scored` : 'Waiting for scored transfers'}
+        />
+      </section>
+      <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)', marginBottom: 18, paddingLeft: 4 }}>
+        Source: Live database &amp; session cases only ({totalCases} active alerts). No simulated or estimated counterfactuals.
+      </div>
+
+      {/* 12-Column Workspace: Queue (7fr) + Inspector & Breakdown (5fr) */}
+      <div className="dashboard-grid">
+        {/* Left: Mid-Flight Interception Queue */}
+        <section className="glass-card" style={{ overflow: 'hidden' }}>
           <div
             style={{
               display: 'flex',
+              flexWrap: 'wrap',
               justifyContent: 'space-between',
               alignItems: 'center',
+              gap: 10,
               padding: '14px 18px',
               borderBottom: '1px solid var(--border-hairline)',
             }}
           >
-            <span style={{ fontWeight: 600, fontSize: 14 }}>
+            <div style={{ fontWeight: 700, fontSize: 14.5 }}>
               Mid-Flight Interception Queue ({filteredAlerts.length})
-            </span>
-            <div style={{ display: 'flex', gap: 6 }}>
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search case, bank, token…"
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: 8,
+                  border: '1px solid var(--border-hairline)',
+                  background: 'var(--bg-row)',
+                  fontSize: 12.5,
+                  width: 185,
+                  color: 'var(--ink-primary)',
+                }}
+              />
               {(['ALL', 'FREEZE', 'WATCH'] as const).map((tier) => (
                 <button
                   key={tier}
                   onClick={() => setFilter(tier)}
                   style={{
-                    padding: '5px 10px',
+                    padding: '5px 11px',
                     borderRadius: 999,
                     border: '1px solid var(--border-hairline)',
                     background: filter === tier ? 'var(--cta-primary)' : 'var(--bg-subtle)',
@@ -234,34 +341,34 @@ export default function App() {
           </div>
 
           {filteredAlerts.length === 0 ? (
-            <div style={{ padding: 32, textAlign: 'center', color: 'var(--ink-secondary)', fontSize: 13 }}>
-              No flagged transfers yet. Start the simulator or inject a Red-Team attack to inspect alerts.
+            <div style={{ padding: 36, textAlign: 'center', color: 'var(--ink-secondary)', fontSize: 13.5 }}>
+              No flagged transfers match this view. Click <strong>Inject ₹5L Smurf</strong> to watch mid-flight interception.
             </div>
           ) : (
-            <div>
+            <div style={{ maxHeight: 580, overflowY: 'auto' }}>
               {filteredAlerts.map((item) => {
                 const isSelected = selectedAlert?.caseId === item.caseId;
                 const isFreeze = item.decision === 'FREEZE';
+                const scorePct = Math.min(100, Math.max(4, item.score * 100));
                 return (
                   <div
                     key={item.caseId}
                     onClick={() => setSelectedId(item.caseId)}
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: '110px 1fr 110px 80px',
+                      gridTemplateColumns: '104px 1fr 118px 92px',
                       alignItems: 'center',
                       gap: 12,
                       padding: '12px 18px',
                       borderBottom: '1px solid var(--border-hairline)',
-                      background: isSelected ? 'var(--bg-subtle)' : 'transparent',
+                      background: isSelected ? 'var(--bg-subtle)' : 'var(--bg-row)',
                       cursor: 'pointer',
-                      fontSize: 13,
                     }}
                   >
                     <span
                       style={{
                         display: 'inline-block',
-                        padding: '3px 9px',
+                        padding: '4px 9px',
                         borderRadius: 999,
                         fontSize: 11,
                         fontWeight: 700,
@@ -275,20 +382,55 @@ export default function App() {
                     </span>
 
                     <div style={{ minWidth: 0 }}>
-                      <div className="mono" style={{ fontSize: 12, fontWeight: 600 }}>
-                        {item.fromBank} → {item.toBank} · {item.rail}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 13, fontWeight: 600 }}>
+                          {item.fromBank} → {item.toBank}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            padding: '1px 6px',
+                            borderRadius: 4,
+                            background: 'var(--bg-subtle)',
+                            color: 'var(--ink-secondary)',
+                          }}
+                        >
+                          {item.rail} · {item.seedLeg ? 'SEED' : 'HOP'}
+                        </span>
                       </div>
-                      <div className="mono" style={{ fontSize: 11, color: 'var(--ink-secondary)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {item.fromToken.slice(0, 14)}…
+                      <div
+                        className="mono"
+                        style={{
+                          fontSize: 11,
+                          color: 'var(--ink-secondary)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          marginTop: 2,
+                        }}
+                      >
+                        {item.caseId} · {item.fromToken.slice(0, 14)}…
                       </div>
                     </div>
 
-                    <div className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>
-                      {formatInr(item.amountInr)}
+                    <div className="mono" style={{ textAlign: 'right', fontWeight: 600, fontSize: 13 }}>
+                      {isFreeze ? formatInr(item.amountInr) : '—'}
                     </div>
 
-                    <div className="mono" style={{ textAlign: 'right', fontWeight: 600 }}>
-                      {item.score.toFixed(4)}
+                    <div style={{ textAlign: 'right' }}>
+                      <div className="mono" style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                        {item.score.toFixed(3)}
+                      </div>
+                      <div style={{ height: 5, borderRadius: 999, background: 'var(--bg-subtle)', overflow: 'hidden' }}>
+                        <div
+                          style={{
+                            width: `${scorePct}%`,
+                            height: '100%',
+                            background: isFreeze ? 'var(--danger-ink)' : 'var(--warn-ink)',
+                          }}
+                        />
+                      </div>
                     </div>
                   </div>
                 );
@@ -297,126 +439,243 @@ export default function App() {
           )}
         </section>
 
-        {/* Right Detail Panel: TreeSHAP Bars & Policy Overrides */}
-        <aside
-          style={{
-            background: 'var(--bg-panel)',
-            border: '1px solid var(--border-hairline)',
-            borderRadius: 12,
-            padding: 18,
-          }}
-        >
-          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 12 }}>
-            TreeSHAP &amp; Policy Inspector
-          </div>
-
-          {!selectedAlert ? (
-            <div style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
-              Select an alert row to inspect feature contributions and policy reason codes.
+        {/* Right: Case Inspector + Interception Breakdown */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          <aside className="glass-card" style={{ padding: 20 }}>
+            <div style={{ fontWeight: 700, fontSize: 14.5, marginBottom: 12 }}>
+              Case Inspector
             </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span className="mono" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                  {selectedAlert.caseId} · {selectedAlert.eventId}
-                </span>
-                {selectedAlert.overridden && (
-                  <span
-                    title="Automatic FREEZE stepped down to WATCH by auditable policy rule"
-                    style={{
-                      fontSize: 11,
-                      fontWeight: 600,
-                      padding: '2px 8px',
-                      borderRadius: 999,
-                      background: 'var(--warn-bg)',
-                      color: 'var(--warn-ink)',
-                    }}
-                  >
-                    Policy Override: Stepped Down to WATCH
-                  </span>
-                )}
-              </div>
 
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-secondary)', marginBottom: 6 }}>
-                  TOP TREESHAP CONTRIBUTORS
-                </div>
-                {selectedAlert.topContributors.length === 0 ? (
-                  <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>No TreeSHAP contributors</div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    {selectedAlert.topContributors.map((c) => {
-                      const pct = Math.min(100, Math.max(8, (Math.abs(c.shapValue) / 7.5) * 100));
-                      return (
-                        <div key={c.featureName}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 3 }}>
-                            <span className="mono">{c.featureName}</span>
-                            <span className="mono" style={{ color: 'var(--ink-secondary)' }}>
-                              {c.shapValue >= 0 ? '+' : ''}
-                              {c.shapValue.toFixed(3)} (val={c.featureValue.toFixed(2)})
-                            </span>
-                          </div>
-                          <div style={{ height: 7, borderRadius: 999, background: 'var(--bg-subtle)', overflow: 'hidden' }}>
-                            <div
-                              style={{
-                                width: `${pct}%`,
-                                height: '100%',
-                                borderRadius: 999,
-                                background: c.shapValue >= 0 ? 'var(--danger-ink)' : 'var(--safe-ink)',
-                              }}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
+            {!selectedAlert ? (
+              <div style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
+                Select an alert row to see why MuleGuard flagged or froze it.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      onClick={() => copyValue('case', selectedAlert.caseId)}
+                      style={copyChipStyle}
+                      title="Copy case ID"
+                    >
+                      <span className="mono">{selectedAlert.caseId}</span>
+                      <span>{copiedField === 'case' ? '✓' : 'Copy'}</span>
+                    </button>
+                    <button
+                      onClick={() => copyValue('tok', selectedAlert.fromToken)}
+                      style={copyChipStyle}
+                      title="Copy tokenized account ID"
+                    >
+                      <span className="mono">{selectedAlert.fromToken.slice(0, 10)}…</span>
+                      <span>{copiedField === 'tok' ? '✓' : 'Copy'}</span>
+                    </button>
                   </div>
-                )}
-              </div>
-
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-secondary)', marginBottom: 6 }}>
-                  POLICY REASON CODES
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  {selectedAlert.reasonCodes.map((code) => (
+                  {selectedAlert.overridden && (
                     <span
-                      key={code}
-                      className="mono"
                       style={{
                         fontSize: 11,
-                        padding: '3px 8px',
-                        borderRadius: 6,
-                        background: 'var(--bg-subtle)',
-                        border: '1px solid var(--border-hairline)',
+                        fontWeight: 600,
+                        padding: '3px 9px',
+                        borderRadius: 999,
+                        background: 'var(--warn-bg)',
+                        color: 'var(--warn-ink)',
                       }}
                     >
-                      {code}
+                      Policy Override: Stepped Down
                     </span>
-                  ))}
+                  )}
+                </div>
+
+                {/* Plain-English summary derived strictly from this row's real codes & values */}
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    background: 'var(--bg-subtle)',
+                    fontSize: 12.5,
+                    lineHeight: 1.5,
+                    color: 'var(--ink-primary)',
+                  }}
+                >
+                  {buildPlainEnglishSummary(selectedAlert)}
+                </div>
+
+                <div>
+                  <div style={microLabelStyle}>WHY THIS SCORE HAPPENED (TREESHAP)</div>
+                  {selectedAlert.topContributors.length === 0 ? (
+                    <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>No TreeSHAP contributors recorded</div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+                      {selectedAlert.topContributors.map((c) => {
+                        const pct = Math.min(100, Math.max(8, (Math.abs(c.shapValue) / 7.5) * 100));
+                        return (
+                          <div key={c.featureName}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 3, gap: 8 }}>
+                              <span style={{ fontWeight: 500 }}>
+                                {FEATURE_PLAIN_LABELS[c.featureName] ?? c.featureName}{' '}
+                                <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-secondary)' }}>
+                                  ({c.featureName})
+                                </span>
+                              </span>
+                              <span className="mono" style={{ color: 'var(--ink-secondary)', whiteSpace: 'nowrap' }}>
+                                {c.shapValue >= 0 ? '+' : ''}
+                                {c.shapValue.toFixed(2)}
+                              </span>
+                            </div>
+                            <div style={{ height: 7, borderRadius: 999, background: 'var(--bg-subtle)', overflow: 'hidden' }}>
+                              <div
+                                style={{
+                                  width: `${pct}%`,
+                                  height: '100%',
+                                  borderRadius: 999,
+                                  background: c.shapValue >= 0 ? 'var(--danger-ink)' : 'var(--safe-ink)',
+                                }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <div style={microLabelStyle}>POLICY REASON CODES (HOVER FOR MEANING)</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {selectedAlert.reasonCodes.map((code) => (
+                      <span
+                        key={code}
+                        title={REASON_TOOLTIPS[code] ?? code}
+                        className="mono"
+                        style={{
+                          fontSize: 11,
+                          padding: '3px 8px',
+                          borderRadius: 6,
+                          background: 'var(--bg-row)',
+                          border: '1px solid var(--border-hairline)',
+                          cursor: 'help',
+                        }}
+                      >
+                        {code}
+                      </span>
+                    ))}
+                  </div>
                 </div>
               </div>
+            )}
+          </aside>
+
+          {/* Interception Breakdown (Strictly Derived from Live/DB Cases) */}
+          <section className="glass-card" style={{ padding: 20 }}>
+            <div style={{ fontWeight: 700, fontSize: 14.5, marginBottom: 12 }}>
+              Interception Breakdown
             </div>
-          )}
-        </aside>
+
+            <div style={{ marginBottom: 16 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 5 }}>
+                <span>Frozen vs. Watching Share</span>
+                <span className="mono">
+                  {totalCases > 0 ? `${freezePct}% Frozen / ${100 - freezePct}% Watch` : '—'}
+                </span>
+              </div>
+              <div style={{ height: 8, borderRadius: 999, background: 'var(--warn-bg)', overflow: 'hidden' }}>
+                <div
+                  style={{
+                    width: `${freezePct}%`,
+                    height: '100%',
+                    background: 'var(--danger-ink)',
+                  }}
+                />
+              </div>
+            </div>
+
+            <div style={microLabelStyle}>₹ STOPPED BY ORIGIN BANK</div>
+            {kpi.bankRows.length === 0 ? (
+              <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                No frozen amounts recorded yet.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {kpi.bankRows.map(([bank, amt]) => {
+                  const share = kpi.stoppedInr > 0 ? (amt / kpi.stoppedInr) * 100 : 0;
+                  return (
+                    <div key={bank}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 3 }}>
+                        <span style={{ fontWeight: 600 }}>{bank}</span>
+                        <span className="mono">{formatInr(amt)}</span>
+                      </div>
+                      <div style={{ height: 6, borderRadius: 999, background: 'var(--bg-subtle)', overflow: 'hidden' }}>
+                        <div style={{ width: `${share}%`, height: '100%', background: 'var(--safe-ink)' }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
       </div>
     </div>
   );
 }
 
-function Metric({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
+function buildPlainEnglishSummary(alert: AlertItem): string {
+  const parts: string[] = [];
+  if (alert.decision === 'FREEZE') {
+    parts.push(`Blocked ${formatInr(alert.amountInr)} moving from ${alert.fromBank} to ${alert.toBank}.`);
+  } else {
+    parts.push(`Flagged transfer from ${alert.fromBank} to ${alert.toBank} for monitoring.`);
+  }
+  if (alert.reasonCodes.includes('ESCALATED_REPEATED_WATCH')) {
+    parts.push('Escalated to Freeze after repeated suspicious hops within 30 minutes.');
+  }
+  if (alert.reasonCodes.includes('RAPID_PASS_THROUGH')) {
+    parts.push('Funds were forwarded shortly after arriving.');
+  }
+  if (alert.reasonCodes.includes('MULTI_BANK_FAN_OUT')) {
+    parts.push('Activity spread across 3 or more banks.');
+  }
+  return parts.join(' ');
+}
+
+function KpiCard({
+  label,
+  value,
+  sub,
+  accent,
+  tone,
+}: {
+  label: string;
+  value: string;
+  sub: string;
+  accent?: boolean;
+  tone?: 'danger' | 'warn';
+}) {
+  const color = accent
+    ? 'var(--safe-ink)'
+    : tone === 'danger'
+    ? 'var(--danger-ink)'
+    : tone === 'warn'
+    ? 'var(--warn-ink)'
+    : 'var(--ink-primary)';
+
   return (
-    <div>
-      <div style={{ fontSize: 11, color: 'var(--ink-secondary)', fontWeight: 500 }}>{label}</div>
+    <div className="glass-card" style={{ padding: '16px 18px' }}>
+      <div style={microLabelStyle}>{label}</div>
       <div
-        className="mono tabular"
+        className="mono"
         style={{
-          fontSize: 16,
+          fontSize: 26,
           fontWeight: 700,
-          color: accent ? 'var(--safe-ink)' : 'var(--ink-primary)',
+          letterSpacing: '-0.02em',
+          color,
+          margin: '4px 0 6px',
         }}
       >
         {value}
       </div>
+      <div style={{ fontSize: 12, color: 'var(--ink-secondary)', lineHeight: 1.4 }}>{sub}</div>
     </div>
   );
 }
@@ -431,9 +690,31 @@ function safeParseArray<T>(raw: unknown): T[] {
   }
 }
 
+const microLabelStyle: React.CSSProperties = {
+  fontSize: 10.5,
+  fontWeight: 700,
+  letterSpacing: '0.07em',
+  textTransform: 'uppercase',
+  color: 'var(--ink-secondary)',
+  marginBottom: 6,
+};
+
+const copyChipStyle: React.CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 6,
+  padding: '4px 8px',
+  borderRadius: 6,
+  border: '1px solid var(--border-hairline)',
+  background: 'var(--bg-row)',
+  fontSize: 11,
+  color: 'var(--ink-primary)',
+  cursor: 'pointer',
+};
+
 const primaryBtnStyle: React.CSSProperties = {
-  padding: '8px 14px',
-  borderRadius: 8,
+  padding: '9px 15px',
+  borderRadius: 9,
   border: 'none',
   background: 'var(--cta-primary)',
   color: '#fff',
@@ -443,10 +724,10 @@ const primaryBtnStyle: React.CSSProperties = {
 };
 
 const secondaryBtnStyle: React.CSSProperties = {
-  padding: '8px 14px',
-  borderRadius: 8,
+  padding: '9px 15px',
+  borderRadius: 9,
   border: '1px solid var(--border-hairline)',
-  background: 'var(--bg-subtle)',
+  background: 'var(--bg-row)',
   color: 'var(--ink-primary)',
   fontSize: 13,
   fontWeight: 600,

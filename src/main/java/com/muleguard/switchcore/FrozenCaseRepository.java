@@ -9,7 +9,7 @@ public interface FrozenCaseRepository extends JpaRepository<FrozenCaseEntity, Lo
 
     Optional<FrozenCaseEntity> findByCaseId(String caseId);
 
-    List<FrozenCaseEntity> findTop100ByOrderByCreatedAtDesc();
+    List<FrozenCaseEntity> findTop100ByOrderByCreatedAtDescIdDesc();
 
-    List<FrozenCaseEntity> findTop100ByDecisionOrderByCreatedAtDesc(String decision);
+    List<FrozenCaseEntity> findTop100ByDecisionOrderByCreatedAtDescIdDesc(String decision);
 }

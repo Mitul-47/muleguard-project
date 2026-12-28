@@ -1,13 +1,12 @@
 :root {
-  --bg-canvas: #f4f7f6;
-  --bg-panel: #ffffff;
-  --bg-subtle: #edf2f0;
-  --border-hairline: rgba(15, 31, 28, 0.1);
+  --bg-canvas: #eef4f1;
+  --bg-glass: rgba(255, 255, 255, 0.78);
+  --bg-row: rgba(255, 255, 255, 0.96);
+  --bg-subtle: rgba(235, 242, 239, 0.85);
+  --border-hairline: rgba(15, 31, 28, 0.11);
   --ink-primary: #0f1f1c;
   --ink-secondary: #475a56;
   --cta-primary: #163326;
-  --highlight-live: #9fe870;
-  --highlight-live-ink: #10291b;
   --safe-ink: #0e7c4b;
   --safe-bg: #e7f7ef;
   --warn-ink: #b45309;
@@ -24,11 +23,28 @@ body {
   margin: 0;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   background-color: var(--bg-canvas);
-  background-image: linear-gradient(to right, rgba(15, 31, 28, 0.03) 1px, transparent 1px),
+  background-image:
+    radial-gradient(at 12% 8%, rgba(159, 232, 112, 0.22) 0px, transparent 48%),
+    radial-gradient(at 88% 12%, rgba(14, 124, 75, 0.12) 0px, transparent 46%),
+    radial-gradient(at 50% 95%, rgba(22, 51, 38, 0.08) 0px, transparent 50%),
+    linear-gradient(to right, rgba(15, 31, 28, 0.03) 1px, transparent 1px),
     linear-gradient(to bottom, rgba(15, 31, 28, 0.03) 1px, transparent 1px);
-  background-size: 28px 28px;
+  background-size: 100% 100%, 100% 100%, 100% 100%, 32px 32px, 32px 32px;
+  background-attachment: fixed;
   color: var(--ink-primary);
   -webkit-font-smoothing: antialiased;
+}
+
+.display-font {
+  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+}
+
+.glass-card {
+  background: var(--bg-glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-hairline);
+  border-radius: 14px;
 }
 
 .mono {
@@ -41,20 +57,38 @@ body {
 }
 
 @keyframes pulse-dot {
-  0%, 100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
-  }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
 }
 
 .live-dot {
-  width: 8px;
-  height: 8px;
+  width: 9px;
+  height: 9px;
   border-radius: 999px;
   background: var(--safe-ink);
   animation: pulse-dot 2s ease-in-out infinite;
+}
+
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 1080px) {
+  .dashboard-grid {
+    grid-template-columns: 1fr;
+  }
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -33,6 +33,15 @@ public class FrozenCaseEntity {
     @Column(nullable = false, length = 32)
     private String bankId;
 
+    @Column(nullable = false, length = 32)
+    private String destinationBank = "—";
+
+    @Column(nullable = false, length = 16)
+    private String rail = "IMPS";
+
+    @Column(nullable = false)
+    private boolean seedLeg = false;
+
     @Column(nullable = false)
     private float riskScore;
 
@@ -65,10 +74,31 @@ public class FrozenCaseEntity {
             String topReasonsJson,
             double amountInterceptedInr,
             Instant createdAt) {
+        this(caseId, eventId, frozenToken, bankId, "—", "IMPS", false,
+                riskScore, decision, reasonCodesJson, topReasonsJson, amountInterceptedInr, createdAt);
+    }
+
+    public FrozenCaseEntity(
+            String caseId,
+            String eventId,
+            String frozenToken,
+            String bankId,
+            String destinationBank,
+            String rail,
+            boolean seedLeg,
+            float riskScore,
+            String decision,
+            String reasonCodesJson,
+            String topReasonsJson,
+            double amountInterceptedInr,
+            Instant createdAt) {
         this.caseId = caseId;
         this.eventId = eventId;
         this.frozenToken = frozenToken;
         this.bankId = bankId;
+        this.destinationBank = (destinationBank != null && !destinationBank.isBlank()) ? destinationBank : "—";
+        this.rail = (rail != null && !rail.isBlank()) ? rail : "IMPS";
+        this.seedLeg = seedLeg;
         this.riskScore = riskScore;
         this.decision = decision;
         this.reasonCodesJson = reasonCodesJson;
@@ -95,6 +125,18 @@ public class FrozenCaseEntity {
 
     public String getBankId() {
         return bankId;
+    }
+
+    public String getDestinationBank() {
+        return destinationBank;
+    }
+
+    public String getRail() {
+        return rail;
+    }
+
+    public boolean isSeedLeg() {
+        return seedLeg;
     }
 
     public float getRiskScore() {
