@@ -55,6 +55,9 @@ public class FrozenCaseEntity {
     private String topReasonsJson;
 
     @Column(nullable = false)
+    private double transferAmountInr = 0.0;
+
+    @Column(nullable = false)
     private double amountInterceptedInr;
 
     @Column(nullable = false)
@@ -75,7 +78,7 @@ public class FrozenCaseEntity {
             double amountInterceptedInr,
             Instant createdAt) {
         this(caseId, eventId, frozenToken, bankId, "—", "IMPS", false,
-                riskScore, decision, reasonCodesJson, topReasonsJson, amountInterceptedInr, createdAt);
+                riskScore, decision, reasonCodesJson, topReasonsJson, amountInterceptedInr, amountInterceptedInr, createdAt);
     }
 
     public FrozenCaseEntity(
@@ -90,6 +93,7 @@ public class FrozenCaseEntity {
             String decision,
             String reasonCodesJson,
             String topReasonsJson,
+            double transferAmountInr,
             double amountInterceptedInr,
             Instant createdAt) {
         this.caseId = caseId;
@@ -103,6 +107,7 @@ public class FrozenCaseEntity {
         this.decision = decision;
         this.reasonCodesJson = reasonCodesJson;
         this.topReasonsJson = topReasonsJson;
+        this.transferAmountInr = transferAmountInr;
         this.amountInterceptedInr = amountInterceptedInr;
         this.createdAt = createdAt;
     }
@@ -153,6 +158,10 @@ public class FrozenCaseEntity {
 
     public String getTopReasonsJson() {
         return topReasonsJson;
+    }
+
+    public double getTransferAmountInr() {
+        return transferAmountInr;
     }
 
     public double getAmountInterceptedInr() {

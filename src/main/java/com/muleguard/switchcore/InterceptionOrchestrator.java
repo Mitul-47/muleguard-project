@@ -20,6 +20,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
@@ -27,7 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.DoubleAdder;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Central real-time interception orchestrator running Federated and Single-Bank
@@ -68,8 +70,10 @@ public class InterceptionOrchestrator {
     private final AtomicLong totalFreeze = new AtomicLong(0L);
     private final AtomicLong persistenceFailures = new AtomicLong(0L);
     private final AtomicLong caseSeq = new AtomicLong(0L);
-    private final DoubleAdder amountInterceptedInr = new DoubleAdder();
-    private final DoubleAdder amountLostSingleBankInr = new DoubleAdder();
+    private final AtomicReference<BigDecimal> amountInterceptedInr =
+            new AtomicReference<>(BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP));
+    private final AtomicReference<BigDecimal> amountLostSingleBankInr =
+            new AtomicReference<>(BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP));
 
     private final long[] latencyRingNs = new long[LATENCY_RING_SIZE];
     private int latencyWritePos = 0;
@@ -156,18 +160,21 @@ public class InterceptionOrchestrator {
         String caseId = null;
         if (policyDecision.decision() == RiskDecision.WATCH || policyDecision.decision() == RiskDecision.FREEZE) {
             caseId = "CASE-" + caseSeq.incrementAndGet();
+            BigDecimal exactAmount = BigDecimal.valueOf(event.amountInr()).setScale(2, RoundingMode.HALF_UP);
             if (policyDecision.decision() == RiskDecision.WATCH) {
                 totalWatch.incrementAndGet();
             } else {
                 totalFreeze.incrementAndGet();
-                amountInterceptedInr.add(event.amountInr());
+                amountInterceptedInr.accumulateAndGet(exactAmount, (a, b) -> a.add(b).setScale(2, RoundingMode.HALF_UP));
                 if (singleBankResult.decision() != RiskDecision.FREEZE) {
-                    amountLostSingleBankInr.add(event.amountInr());
+                    amountLostSingleBankInr.accumulateAndGet(exactAmount, (a, b) -> a.add(b).setScale(2, RoundingMode.HALF_UP));
                 }
             }
 
             boolean isSeedLeg = fv.get(FeatureVector.IDX_PASS_THROUGH_SEC) < 0.0f
                     && event.amountInr() >= 100_000.0;
+            double transferAmt = exactAmount.doubleValue();
+            double interceptedAmt = policyDecision.decision() == RiskDecision.FREEZE ? transferAmt : 0.0;
             if (caseRepository != null) {
                 try {
                     caseRepository.save(new FrozenCaseEntity(
@@ -182,7 +189,8 @@ public class InterceptionOrchestrator {
                             policyDecision.decision().name(),
                             toJsonQuietly(policyDecision.reasonCodes()),
                             toJsonQuietly(policyDecision.topContributors()),
-                            policyDecision.decision() == RiskDecision.FREEZE ? event.amountInr() : 0.0,
+                            transferAmt,
+                            interceptedAmt,
                             Instant.now()));
                 } catch (RuntimeException ex) {
                     persistenceFailures.incrementAndGet();
@@ -227,8 +235,8 @@ public class InterceptionOrchestrator {
                 totalScored.get(),
                 totalWatch.get(),
                 totalFreeze.get(),
-                amountInterceptedInr.sum(),
-                amountLostSingleBankInr.sum(),
+                amountInterceptedInr.get().doubleValue(),
+                amountLostSingleBankInr.get().doubleValue(),
                 lastComputedTps,
                 computeP99LatencyMs(),
                 federatedExtractor.getActiveEdgeCount(),

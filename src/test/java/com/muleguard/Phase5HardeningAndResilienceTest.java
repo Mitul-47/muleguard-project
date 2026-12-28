@@ -263,4 +263,52 @@ class Phase5HardeningAndResilienceTest {
         long distinctCount = legs.stream().distinct().count();
         assertTrue(distinctCount > 1, "Jittered legs must not all be identical");
     }
+
+    @Test
+    void fiveLakhSmurfingFreezesMultipleDistinctTokensAcrossMultipleBanksWithExactRounding() {
+        MuleGuardProperties props = new MuleGuardProperties();
+        props.getSim().setBankCount(6);
+        props.getSim().setAccountsPerBank(200);
+
+        BankLedgerService ledger = new BankLedgerService(props);
+        HmacTokenizer tokenizer = new HmacTokenizer("multi-token-freeze-salt-2026");
+        SingleBankBaselineScorer singleBank = new SingleBankBaselineScorer(scorer, props);
+        DecisionPolicyService policy = new DecisionPolicyService(props);
+
+        java.util.List<com.muleguard.switchcore.FrozenCaseEntity> savedCases = new java.util.ArrayList<>();
+        FrozenCaseRepository repo = Mockito.mock(FrozenCaseRepository.class);
+        when(repo.save(any())).thenAnswer(inv -> {
+            com.muleguard.switchcore.FrozenCaseEntity e = inv.getArgument(0);
+            savedCases.add(e);
+            return e;
+        });
+
+        InterceptionOrchestrator orchestrator = new InterceptionOrchestrator(
+                props, scorer, singleBank, policy, repo, null);
+        BankTransferBridge bridge = new BankTransferBridge(ledger, tokenizer, orchestrator);
+        bridge.registerListener();
+
+        RedTeamAttackService attacks = new RedTeamAttackService(ledger);
+        attacks.triggerAttack(AttackType.SMURFING, java.math.BigDecimal.valueOf(500_000L), "BANK_A");
+
+        java.util.Set<String> frozenTokens = new java.util.HashSet<>();
+        java.util.Set<String> frozenBanks = new java.util.HashSet<>();
+        for (com.muleguard.switchcore.FrozenCaseEntity c : savedCases) {
+            if ("FREEZE".equals(c.getDecision())) {
+                frozenTokens.add(c.getFrozenToken());
+                frozenBanks.add(c.getBankId());
+            }
+        }
+
+        assertTrue(frozenTokens.size() >= 2,
+                "Expected >= 2 distinct frozen tokens in ₹5L smurfing burst, got " + frozenTokens.size());
+        assertTrue(frozenBanks.size() >= 2,
+                "Expected >= 2 distinct banks in ₹5L smurfing burst, got " + frozenBanks.size());
+        assertTrue(orchestrator.snapshotMetrics().amountInterceptedInr() >= 50_000.0,
+                "Expected meaningful intercepted amount (>= ₹50,000), got "
+                        + orchestrator.snapshotMetrics().amountInterceptedInr());
+        // Verify exact 2-decimal BigDecimal rounding (no IEEE-754 drift)
+        java.math.BigDecimal bd = java.math.BigDecimal.valueOf(orchestrator.snapshotMetrics().amountInterceptedInr());
+        assertTrue(bd.scale() <= 2, "Expected <= 2 decimal places, got scale=" + bd.scale());
+    }
 }
