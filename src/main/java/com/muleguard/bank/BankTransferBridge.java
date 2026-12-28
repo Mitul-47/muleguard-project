@@ -48,7 +48,7 @@ public class BankTransferBridge {
     }
 
     @PostConstruct
-    void registerListener() {
+    public void registerListener() {
         ledgerService.setTransferListener(this::onTransferExecuted);
     }
 

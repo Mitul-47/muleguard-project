@@ -11,7 +11,10 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
@@ -48,6 +51,7 @@ public class BackgroundTrafficGenerator {
     private final AtomicBoolean running = new AtomicBoolean(true);
     private final AtomicLong totalAttempted = new AtomicLong(0L);
     private final AtomicLong totalSucceeded = new AtomicLong(0L);
+    private final Map<String, Long> lastInboundEpochByAccount = new ConcurrentHashMap<>();
 
     private ScheduledExecutorService executor;
     private double fractionalAccumulator = 0.0;
@@ -137,7 +141,7 @@ public class BackgroundTrafficGenerator {
                 : fromBank;
 
         BankAccount from = pickSenderAccount(fromBank, sample.preferBusinessSender(), rng);
-        BankAccount to = pickRandomAccount(toBank, rng);
+        BankAccount to = pickPayeeAccount(toBank, sample.preferBusinessSender(), rng);
         if (from == null || to == null) {
             return null;
         }
@@ -161,6 +165,7 @@ public class BackgroundTrafficGenerator {
 
         if (result.status() == TransferStatus.SUCCESS) {
             totalSucceeded.incrementAndGet();
+            lastInboundEpochByAccount.put(accountKey(to), result.epochSec());
         }
         return result;
     }
@@ -219,20 +224,73 @@ public class BackgroundTrafficGenerator {
     }
 
     private BankAccount pickSenderAccount(String bankId, boolean preferBusiness, ThreadLocalRandom rng) {
+        long cooldownSec = Math.max(0L, properties.getSim().getBackgroundPassThroughCooldownSeconds());
+        long nowEpoch = Instant.now().getEpochSecond();
+
         if (preferBusiness) {
+            List<BankAccount> biz = ledgerService.getBusinessAccounts(bankId);
+            BankAccount picked = pickWithCooldown(biz, 0, biz.size(), cooldownSec, nowEpoch, rng);
+            if (picked != null) {
+                return picked;
+            }
+        }
+
+        List<BankAccount> retail = ledgerService.getRetailAccounts(bankId);
+        if (!retail.isEmpty()) {
+            double payerRatio = Math.min(0.95, Math.max(0.20, properties.getSim().getBackgroundConsumerPayerRatio()));
+            int payerLimit = Math.max(1, (int) Math.floor(retail.size() * payerRatio));
+            return pickWithCooldown(retail, 0, payerLimit, cooldownSec, nowEpoch, rng);
+        }
+
+        List<BankAccount> all = ledgerService.getAccounts(bankId);
+        return pickWithCooldown(all, 0, all.size(), cooldownSec, nowEpoch, rng);
+    }
+
+    private BankAccount pickPayeeAccount(String bankId, boolean fromBusiness, ThreadLocalRandom rng) {
+        if (!fromBusiness && rng.nextDouble() < 0.55) {
             List<BankAccount> biz = ledgerService.getBusinessAccounts(bankId);
             if (!biz.isEmpty()) {
                 return biz.get(rng.nextInt(biz.size()));
             }
         }
-        return pickRandomAccount(bankId, rng);
+
+        List<BankAccount> retail = ledgerService.getRetailAccounts(bankId);
+        if (retail.size() > 1) {
+            double payerRatio = Math.min(0.95, Math.max(0.20, properties.getSim().getBackgroundConsumerPayerRatio()));
+            int sinkStart = Math.min(retail.size() - 1, Math.max(1, (int) Math.floor(retail.size() * payerRatio)));
+            return retail.get(sinkStart + rng.nextInt(retail.size() - sinkStart));
+        }
+
+        List<BankAccount> all = ledgerService.getAccounts(bankId);
+        return all.isEmpty() ? null : all.get(rng.nextInt(all.size()));
     }
 
-    private BankAccount pickRandomAccount(String bankId, ThreadLocalRandom rng) {
-        List<BankAccount> accounts = ledgerService.getAccounts(bankId);
-        if (accounts.isEmpty()) {
+    private BankAccount pickWithCooldown(
+            List<BankAccount> pool,
+            int startInclusive,
+            int endExclusive,
+            long cooldownSec,
+            long nowEpoch,
+            ThreadLocalRandom rng) {
+        if (pool == null || endExclusive <= startInclusive) {
             return null;
         }
-        return accounts.get(rng.nextInt(accounts.size()));
+        int span = endExclusive - startInclusive;
+        int attempts = Math.min(8, span);
+        for (int i = 0; i < attempts; i++) {
+            BankAccount candidate = pool.get(startInclusive + rng.nextInt(span));
+            if (cooldownSec <= 0L) {
+                return candidate;
+            }
+            Long lastIn = lastInboundEpochByAccount.get(accountKey(candidate));
+            if (lastIn == null || (nowEpoch - lastIn) >= cooldownSec) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static String accountKey(BankAccount account) {
+        return account.getBankId() + ":" + account.getAccountId();
     }
 }

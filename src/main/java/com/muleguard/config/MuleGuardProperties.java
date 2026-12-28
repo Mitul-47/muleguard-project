@@ -108,6 +108,8 @@ public class MuleGuardProperties {
         private long normalHighMaxInr = 75_000L;
         private double normalLargeWeight = 0.02;
         private long normalLargeMaxInr = 250_000L;
+        private long backgroundPassThroughCooldownSeconds = 1800L;
+        private double backgroundConsumerPayerRatio = 0.65;
 
         public int getBankCount() {
             return bankCount;
@@ -235,6 +237,22 @@ public class MuleGuardProperties {
 
         public void setNormalLargeMaxInr(long normalLargeMaxInr) {
             this.normalLargeMaxInr = normalLargeMaxInr;
+        }
+
+        public long getBackgroundPassThroughCooldownSeconds() {
+            return backgroundPassThroughCooldownSeconds;
+        }
+
+        public void setBackgroundPassThroughCooldownSeconds(long backgroundPassThroughCooldownSeconds) {
+            this.backgroundPassThroughCooldownSeconds = backgroundPassThroughCooldownSeconds;
+        }
+
+        public double getBackgroundConsumerPayerRatio() {
+            return backgroundConsumerPayerRatio;
+        }
+
+        public void setBackgroundConsumerPayerRatio(double backgroundConsumerPayerRatio) {
+            this.backgroundConsumerPayerRatio = backgroundConsumerPayerRatio;
         }
     }
 

@@ -1,10 +1,16 @@
 package com.muleguard;
 
+import com.muleguard.bank.BankLedgerService;
+import com.muleguard.bank.BankTransferBridge;
 import com.muleguard.bank.SingleBankBaselineScorer;
 import com.muleguard.config.MuleGuardProperties;
 import com.muleguard.ml.MuleRiskScorer;
 import com.muleguard.ml.RiskDecision;
+import com.muleguard.privacy.HmacTokenizer;
 import com.muleguard.privacy.TokenizedTransferEvent;
+import com.muleguard.simulator.BackgroundTrafficGenerator;
+import com.muleguard.simulator.RedTeamAttackService;
+import com.muleguard.simulator.RedTeamAttackService.AttackType;
 import com.muleguard.switchcore.ApiKeyAuthFilter;
 import com.muleguard.switchcore.DecisionPolicyService;
 import com.muleguard.switchcore.FrozenCaseRepository;
@@ -182,5 +188,34 @@ class Phase5HardeningAndResilienceTest {
                         .content(payload))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.eventId").value("TX-AUTH-1"));
+    }
+
+    @Test
+    void idleBackgroundTrafficProducesZeroFreezesWhileRedTeamTriggersFreeze() {
+        MuleGuardProperties props = new MuleGuardProperties();
+        props.getSim().setBankCount(6);
+        props.getSim().setAccountsPerBank(200);
+        props.getSim().setBackgroundPassThroughCooldownSeconds(1800L);
+
+        BankLedgerService ledger = new BankLedgerService(props);
+        HmacTokenizer tokenizer = new HmacTokenizer("idle-vs-attack-salt-2026");
+        SingleBankBaselineScorer singleBank = new SingleBankBaselineScorer(scorer, props);
+        DecisionPolicyService policy = new DecisionPolicyService(props);
+        InterceptionOrchestrator orchestrator = new InterceptionOrchestrator(
+                props, scorer, singleBank, policy, null, null);
+        BankTransferBridge bridge = new BankTransferBridge(ledger, tokenizer, orchestrator);
+        bridge.registerListener();
+
+        BackgroundTrafficGenerator generator = new BackgroundTrafficGenerator(ledger, props);
+        for (int i = 0; i < 400; i++) {
+            generator.emitSingleBackgroundTransfer();
+        }
+        assertEquals(0L, orchestrator.snapshotMetrics().totalFreeze(),
+                "Idle background traffic should not trigger FREEZE alerts");
+
+        RedTeamAttackService attacks = new RedTeamAttackService(ledger);
+        attacks.triggerAttack(AttackType.SMURFING, java.math.BigDecimal.valueOf(500_000L), "BANK_A");
+        assertTrue(orchestrator.snapshotMetrics().totalFreeze() >= 1L,
+                "Explicit Red-Team SMURFING attack must trigger FREEZE");
     }
 }
