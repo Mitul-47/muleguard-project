@@ -14,6 +14,7 @@ public class MuleGuardProperties {
     private Ws ws = new Ws();
     private Ml ml = new Ml();
     private Privacy privacy = new Privacy();
+    private Policy policy = new Policy();
 
     public Sim getSim() {
         return sim;
@@ -53,6 +54,14 @@ public class MuleGuardProperties {
 
     public void setPrivacy(Privacy privacy) {
         this.privacy = privacy;
+    }
+
+    public Policy getPolicy() {
+        return policy;
+    }
+
+    public void setPolicy(Policy policy) {
+        this.policy = policy;
     }
 
     public static class Sim {
@@ -292,6 +301,45 @@ public class MuleGuardProperties {
 
         public void setHmacSalt(String hmacSalt) {
             this.hmacSalt = hmacSalt;
+        }
+    }
+
+    public static class Policy {
+        private double autoFreezeMinWindowVolumeInr = 0.0;
+        private int rapidCollectorInCountThreshold = 20;
+        private int rapidCollectorMaxOutCount = 4;
+        private java.util.List<String> allowlistedPayees = new java.util.ArrayList<>();
+
+        public double getAutoFreezeMinWindowVolumeInr() {
+            return autoFreezeMinWindowVolumeInr;
+        }
+
+        public void setAutoFreezeMinWindowVolumeInr(double autoFreezeMinWindowVolumeInr) {
+            this.autoFreezeMinWindowVolumeInr = autoFreezeMinWindowVolumeInr;
+        }
+
+        public int getRapidCollectorInCountThreshold() {
+            return rapidCollectorInCountThreshold;
+        }
+
+        public void setRapidCollectorInCountThreshold(int rapidCollectorInCountThreshold) {
+            this.rapidCollectorInCountThreshold = rapidCollectorInCountThreshold;
+        }
+
+        public int getRapidCollectorMaxOutCount() {
+            return rapidCollectorMaxOutCount;
+        }
+
+        public void setRapidCollectorMaxOutCount(int rapidCollectorMaxOutCount) {
+            this.rapidCollectorMaxOutCount = rapidCollectorMaxOutCount;
+        }
+
+        public java.util.List<String> getAllowlistedPayees() {
+            return allowlistedPayees;
+        }
+
+        public void setAllowlistedPayees(java.util.List<String> allowlistedPayees) {
+            this.allowlistedPayees = allowlistedPayees;
         }
     }
 }

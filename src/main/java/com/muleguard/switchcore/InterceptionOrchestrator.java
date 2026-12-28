@@ -1,0 +1,228 @@
+package com.muleguard.switchcore;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.muleguard.bank.SingleBankBaselineScorer;
+import com.muleguard.config.MuleGuardProperties;
+import com.muleguard.graph.FeatureVector;
+import com.muleguard.graph.TemporalGraphExtractor;
+import com.muleguard.graph.TransferEdge;
+import com.muleguard.ml.MuleRiskScorer;
+import com.muleguard.ml.RiskDecision;
+import com.muleguard.ml.RiskScoreResult;
+import com.muleguard.privacy.TokenizedTransferEvent;
+import com.muleguard.switchcore.DecisionPolicyService.PolicyDecision;
+import com.muleguard.switchcore.LiveGraphWebSocketPublisher.AlertMessage;
+import com.muleguard.switchcore.LiveGraphWebSocketPublisher.MetricsSnapshot;
+import jakarta.annotation.PostConstruct;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.DoubleAdder;
+
+/**
+ * Central real-time interception orchestrator running Federated and Single-Bank
+ * pipelines in parallel, applying {@link DecisionPolicyService}, persisting ONLY
+ * {@code WATCH}/{@code FREEZE} audit cases to PostgreSQL, and publishing to WebSocket.
+ */
+@Service
+public class InterceptionOrchestrator {
+
+    public record InterceptionOutcome(
+            String caseId,
+            PolicyDecision policyDecision,
+            RiskScoreResult singleBankResult,
+            long latencyMicros) {
+    }
+
+    private static final int LATENCY_RING_SIZE = 1024;
+
+    private final TemporalGraphExtractor federatedExtractor;
+    private final MuleRiskScorer riskScorer;
+    private final SingleBankBaselineScorer singleBankScorer;
+    private final DecisionPolicyService policyService;
+    private final FrozenCaseRepository caseRepository;
+    private final LiveGraphWebSocketPublisher wsPublisher;
+    private final ObjectMapper objectMapper;
+
+    private final AtomicLong totalScored = new AtomicLong(0L);
+    private final AtomicLong totalWatch = new AtomicLong(0L);
+    private final AtomicLong totalFreeze = new AtomicLong(0L);
+    private final AtomicLong caseSeq = new AtomicLong(0L);
+    private final DoubleAdder amountInterceptedInr = new DoubleAdder();
+    private final DoubleAdder amountLostSingleBankInr = new DoubleAdder();
+
+    private final long[] latencyRingNs = new long[LATENCY_RING_SIZE];
+    private int latencyWritePos = 0;
+    private int latencyCount = 0;
+    private final Object latencyLock = new Object();
+
+    private final AtomicLong tpsWindowStartMs = new AtomicLong(System.currentTimeMillis());
+    private final AtomicLong tpsWindowCount = new AtomicLong(0L);
+    private volatile double lastComputedTps = 0.0;
+
+    @Autowired
+    public InterceptionOrchestrator(
+            MuleGuardProperties properties,
+            MuleRiskScorer riskScorer,
+            SingleBankBaselineScorer singleBankScorer,
+            DecisionPolicyService policyService,
+            FrozenCaseRepository caseRepository,
+            LiveGraphWebSocketPublisher wsPublisher) {
+        this.federatedExtractor = new TemporalGraphExtractor(
+                properties.getGraph().getWindowSeconds(),
+                properties.getGraph().getMaxCycleDepth(),
+                properties.getGraph().getDefaultMedianInr());
+        this.riskScorer = riskScorer;
+        this.singleBankScorer = singleBankScorer;
+        this.policyService = policyService;
+        this.caseRepository = caseRepository;
+        this.wsPublisher = wsPublisher;
+        this.objectMapper = new ObjectMapper();
+    }
+
+    @PostConstruct
+    void initMetricsSupplier() {
+        if (wsPublisher != null) {
+            wsPublisher.setMetricsSupplier(this::snapshotMetrics);
+        }
+    }
+
+    public InterceptionOutcome processEvent(TokenizedTransferEvent event) {
+        long t0 = System.nanoTime();
+
+        CompletableFuture<RiskScoreResult> singleBankFuture =
+                CompletableFuture.supplyAsync(() -> singleBankScorer.scoreLocalView(event));
+
+        FeatureVector fv = federatedExtractor.extractAndInsert(new TransferEdge(
+                event.fromToken(),
+                event.toToken(),
+                event.fromBank(),
+                event.toBank(),
+                event.amountInr(),
+                event.epochSec()));
+        RiskScoreResult fedResult = riskScorer.score(fv);
+        PolicyDecision policyDecision = policyService.evaluate(event, fv, fedResult);
+
+        RiskScoreResult singleBankResult = singleBankFuture.join();
+
+        long elapsedNs = System.nanoTime() - t0;
+        recordLatency(elapsedNs);
+        totalScored.incrementAndGet();
+        updateTps();
+
+        String caseId = null;
+        if (policyDecision.decision() == RiskDecision.WATCH || policyDecision.decision() == RiskDecision.FREEZE) {
+            caseId = "CASE-" + caseSeq.incrementAndGet();
+            if (policyDecision.decision() == RiskDecision.WATCH) {
+                totalWatch.incrementAndGet();
+            } else {
+                totalFreeze.incrementAndGet();
+                amountInterceptedInr.add(event.amountInr());
+                if (singleBankResult.decision() != RiskDecision.FREEZE) {
+                    amountLostSingleBankInr.add(event.amountInr());
+                }
+            }
+
+            if (caseRepository != null) {
+                caseRepository.save(new FrozenCaseEntity(
+                        caseId,
+                        event.eventId(),
+                        event.fromToken(),
+                        event.fromBank(),
+                        policyDecision.score(),
+                        policyDecision.decision().name(),
+                        toJsonQuietly(policyDecision.reasonCodes()),
+                        toJsonQuietly(policyDecision.topContributors()),
+                        policyDecision.decision() == RiskDecision.FREEZE ? event.amountInr() : 0.0,
+                        Instant.now()));
+            }
+
+            if (wsPublisher != null) {
+                wsPublisher.publishAlert(new AlertMessage(
+                        caseId,
+                        event.eventId(),
+                        event.fromToken(),
+                        event.toToken(),
+                        event.fromBank(),
+                        event.toBank(),
+                        event.amountInr(),
+                        event.rail(),
+                        policyDecision.decision(),
+                        policyDecision.tier(),
+                        policyDecision.score(),
+                        policyDecision.reasonCodes(),
+                        policyDecision.topContributors(),
+                        policyDecision.overridden(),
+                        event.epochSec()));
+            }
+        } else if (wsPublisher != null) {
+            wsPublisher.publishNormalTransferSampled(event);
+        }
+
+        return new InterceptionOutcome(caseId, policyDecision, singleBankResult, elapsedNs / 1_000L);
+    }
+
+    public MetricsSnapshot snapshotMetrics() {
+        return new MetricsSnapshot(
+                totalScored.get(),
+                totalWatch.get(),
+                totalFreeze.get(),
+                amountInterceptedInr.sum(),
+                amountLostSingleBankInr.sum(),
+                lastComputedTps,
+                computeP99LatencyMs(),
+                federatedExtractor.getActiveEdgeCount(),
+                System.currentTimeMillis());
+    }
+
+    public TemporalGraphExtractor getFederatedExtractor() {
+        return federatedExtractor;
+    }
+
+    private void recordLatency(long elapsedNs) {
+        synchronized (latencyLock) {
+            latencyRingNs[latencyWritePos] = elapsedNs;
+            latencyWritePos = (latencyWritePos + 1) % LATENCY_RING_SIZE;
+            if (latencyCount < LATENCY_RING_SIZE) {
+                latencyCount++;
+            }
+        }
+    }
+
+    private double computeP99LatencyMs() {
+        long[] copy;
+        synchronized (latencyLock) {
+            if (latencyCount == 0) {
+                return 0.0;
+            }
+            copy = Arrays.copyOf(latencyRingNs, latencyCount);
+        }
+        Arrays.sort(copy);
+        int idx = Math.min(copy.length - 1, (int) (copy.length * 0.99));
+        return copy[idx] / 1_000_000.0;
+    }
+
+    private void updateTps() {
+        long count = tpsWindowCount.incrementAndGet();
+        long now = System.currentTimeMillis();
+        long start = tpsWindowStartMs.get();
+        long elapsed = now - start;
+        if (elapsed >= 1000L && tpsWindowStartMs.compareAndSet(start, now)) {
+            tpsWindowCount.set(0L);
+            lastComputedTps = (count * 1000.0) / elapsed;
+        }
+    }
+
+    private String toJsonQuietly(Object obj) {
+        try {
+            return objectMapper.writeValueAsString(obj);
+        } catch (JsonProcessingException e) {
+            return "[]";
+        }
+    }
+}

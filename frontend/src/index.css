@@ -1,0 +1,64 @@
+:root {
+  --bg-canvas: #f4f7f6;
+  --bg-panel: #ffffff;
+  --bg-subtle: #edf2f0;
+  --border-hairline: rgba(15, 31, 28, 0.1);
+  --ink-primary: #0f1f1c;
+  --ink-secondary: #475a56;
+  --cta-primary: #163326;
+  --highlight-live: #9fe870;
+  --highlight-live-ink: #10291b;
+  --safe-ink: #0e7c4b;
+  --safe-bg: #e7f7ef;
+  --warn-ink: #b45309;
+  --warn-bg: #fef3c7;
+  --danger-ink: #c81e3a;
+  --danger-bg: #fdecef;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  background-color: var(--bg-canvas);
+  background-image: linear-gradient(to right, rgba(15, 31, 28, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 31, 28, 0.03) 1px, transparent 1px);
+  background-size: 28px 28px;
+  color: var(--ink-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+.mono {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes pulse-dot {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--safe-ink);
+  animation: pulse-dot 2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-dot {
+    animation: none;
+  }
+}

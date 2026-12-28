@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * Manages {@code N = muleguard.sim.bank-count} isolated bank ledgers in INR.
@@ -41,6 +42,17 @@ public class BankLedgerService {
             long epochSec) {
     }
 
+    public record ExecutedTransfer(
+            String eventId,
+            String fromBank,
+            String fromAccountId,
+            String toBank,
+            String toAccountId,
+            double amountInr,
+            String rail,
+            long epochSec) {
+    }
+
     private static final String[] FIRST_NAMES = {
             "Aarav", "Vivaan", "Aditya", "Vihaan", "Arjun", "Sai", "Reyansh", "Ayaan",
             "Ananya", "Diya", "Isha", "Kavya", "Meera", "Neha", "Priya", "Riya"
@@ -58,10 +70,15 @@ public class BankLedgerService {
     private final Map<String, List<BankAccount>> retailAccountsByBank = new LinkedHashMap<>();
     private final List<String> bankIds;
     private final AtomicLong txSequence = new AtomicLong(0L);
+    private volatile Consumer<ExecutedTransfer> transferListener;
 
     public BankLedgerService(MuleGuardProperties properties) {
         this.properties = properties;
         this.bankIds = initializeLedgers();
+    }
+
+    public void setTransferListener(Consumer<ExecutedTransfer> transferListener) {
+        this.transferListener = transferListener;
     }
 
     private List<String> initializeLedgers() {
@@ -209,6 +226,7 @@ public class BankLedgerService {
 
         first.getLock().lock();
         second.getLock().lock();
+        TransferResult result;
         try {
             if (from.getStatusUnsafe() == AccountStatus.FROZEN) {
                 return new TransferResult(eventId, TransferStatus.BLOCKED_FROZEN,
@@ -233,11 +251,19 @@ public class BankLedgerService {
             from.setBalanceUnsafe(updatedFromBalance);
             to.setBalanceUnsafe(to.getBalanceUnsafe().add(amountInr));
 
-            return new TransferResult(eventId, TransferStatus.SUCCESS,
+            result = new TransferResult(eventId, TransferStatus.SUCCESS,
                     fromBank, toBank, amountInr, rail, epochSec);
         } finally {
             second.getLock().unlock();
             first.getLock().unlock();
         }
+
+        Consumer<ExecutedTransfer> listener = this.transferListener;
+        if (listener != null) {
+            listener.accept(new ExecutedTransfer(
+                    eventId, fromBank, fromAccountId, toBank, toAccountId,
+                    amountInr.doubleValue(), rail, epochSec));
+        }
+        return result;
     }
 }
