@@ -76,7 +76,7 @@ public class RedTeamAttackService {
     private AttackExecutionResult executeSmurfing(BigDecimal totalAmount, String preferredBank) {
         List<String> banks = ledgerService.getBankIds();
         int chunks = totalAmount.compareTo(BigDecimal.valueOf(200_000L)) >= 0 ? 15 : 10;
-        BigDecimal chunkAmt = totalAmount.divide(BigDecimal.valueOf(chunks), 2, RoundingMode.HALF_UP);
+        List<BigDecimal> chunkAmounts = splitWithJitter(totalAmount, chunks, 0.20, ThreadLocalRandom.current());
 
         String muleBank = pickBank(banks, preferredBank, 0);
         String collectorBank = pickDifferentBank(banks, muleBank);
@@ -85,11 +85,13 @@ public class RedTeamAttackService {
 
         List<String> eventIds = new ArrayList<>();
         Set<String> banksInvolved = new LinkedHashSet<>();
+        BigDecimal executedTotal = BigDecimal.ZERO;
         int executed = 0;
         int blocked = 0;
 
-        // Fan-in: multiple source accounts across banks send small chunks to the mule
+        // Fan-in: multiple source accounts across banks send jittered chunks to the mule
         for (int i = 0; i < chunks; i++) {
+            BigDecimal chunkAmt = chunkAmounts.get(i);
             String srcBank = banks.get(i % banks.size());
             BankAccount src = pickActiveAccount(srcBank, chunkAmt, mule);
             if (src == null) {
@@ -104,14 +106,14 @@ public class RedTeamAttackService {
             banksInvolved.add(mule.getBankId());
             if (res.status() == TransferStatus.SUCCESS) {
                 executed++;
+                executedTotal = executedTotal.add(chunkAmt);
             } else if (res.status() == TransferStatus.BLOCKED_FROZEN) {
                 blocked++;
             }
         }
 
-        // Hop #2: Mule attempts to forward aggregated funds to collector
-        BigDecimal forwardAmt = chunkAmt.multiply(BigDecimal.valueOf(Math.max(1, executed)))
-                .min(mule.getBalance());
+        // Hop #2: Mule attempts to forward aggregated funds to collector across banks
+        BigDecimal forwardAmt = executedTotal.min(mule.getBalance());
         if (forwardAmt.compareTo(BigDecimal.ZERO) > 0) {
             TransferResult hop2 = ledgerService.executeTransfer(
                     mule.getBankId(), mule.getAccountId(),
@@ -134,8 +136,41 @@ public class RedTeamAttackService {
                 blocked,
                 List.copyOf(banksInvolved),
                 eventIds,
-                "Smurfing fan-in (" + chunks + " chunks of ₹" + chunkAmt + ") into "
+                "Smurfing fan-in (" + chunks + " jittered chunks summing to ₹" + totalAmount + ") into "
                         + mule.getBankId() + " -> " + collector.getBankId());
+    }
+
+    /**
+     * Splits {@code totalAmount} into {@code chunks} randomized legs with {@code ±jitterFraction}
+     * variance while guaranteeing the leg amounts sum exactly to {@code totalAmount}.
+     */
+    public static List<BigDecimal> splitWithJitter(
+            BigDecimal totalAmount,
+            int chunks,
+            double jitterFraction,
+            ThreadLocalRandom rng) {
+        if (chunks <= 1) {
+            return List.of(totalAmount.setScale(2, RoundingMode.HALF_UP));
+        }
+        double[] weights = new double[chunks];
+        double sumWeights = 0.0;
+        for (int i = 0; i < chunks; i++) {
+            double factor = 1.0 + (rng.nextDouble() * 2.0 - 1.0) * jitterFraction;
+            weights[i] = Math.max(0.1, factor);
+            sumWeights += weights[i];
+        }
+
+        List<BigDecimal> result = new ArrayList<>(chunks);
+        BigDecimal allocated = BigDecimal.ZERO;
+        for (int i = 0; i < chunks - 1; i++) {
+            BigDecimal leg = totalAmount
+                    .multiply(BigDecimal.valueOf(weights[i] / sumWeights))
+                    .setScale(2, RoundingMode.HALF_UP);
+            result.add(leg);
+            allocated = allocated.add(leg);
+        }
+        result.add(totalAmount.subtract(allocated).setScale(2, RoundingMode.HALF_UP));
+        return result;
     }
 
     private AttackExecutionResult executeCircularLayering(BigDecimal totalAmount, String preferredBank) {

@@ -8,9 +8,14 @@ import com.muleguard.ml.RiskScoreResult;
 import com.muleguard.privacy.TokenizedTransferEvent;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -30,10 +35,21 @@ public class DecisionPolicyService {
             boolean overridden) {
     }
 
+    private record WatchHit(long epochSec, float score) {
+    }
+
     private final MuleGuardProperties properties;
+    private final Map<String, Deque<WatchHit>> recentWatchHitsByAccount;
 
     public DecisionPolicyService(MuleGuardProperties properties) {
         this.properties = properties;
+        int maxAccounts = Math.max(100, properties.getPolicy().getMaxTrackedWatchAccounts());
+        this.recentWatchHitsByAccount = Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, Deque<WatchHit>> eldest) {
+                return size() > maxAccounts;
+            }
+        });
     }
 
     public PolicyDecision evaluate(
@@ -98,6 +114,19 @@ public class DecisionPolicyService {
             }
         }
 
+        // Escalate repeated WATCH hits per source account within the sliding window to FREEZE
+        // (only when not explicitly stepped down by an allowlist/volume/collector override)
+        if (decision == RiskDecision.WATCH
+                && !overridden
+                && policy.getRepeatedWatchEscalationCount() > 1
+                && event.fromToken() != null
+                && !event.fromToken().isBlank()) {
+            if (recordAndCheckRepeatedWatch(event.fromToken(), event.epochSec(), score, policy)) {
+                reasons.add("ESCALATED_REPEATED_WATCH");
+                decision = RiskDecision.FREEZE;
+            }
+        }
+
         return new PolicyDecision(
                 decision,
                 decision.name(),
@@ -105,6 +134,35 @@ public class DecisionPolicyService {
                 new ArrayList<>(reasons),
                 mlResult.topContributors(),
                 overridden);
+    }
+
+    private boolean recordAndCheckRepeatedWatch(
+            String fromToken,
+            long epochSec,
+            float score,
+            MuleGuardProperties.Policy policy) {
+        long windowSec = Math.max(1L, policy.getRepeatedWatchWindowSeconds());
+        long cutoff = epochSec - windowSec;
+        int requiredCount = policy.getRepeatedWatchEscalationCount();
+        double minPeak = policy.getRepeatedWatchMinPeakScore();
+
+        synchronized (recentWatchHitsByAccount) {
+            Deque<WatchHit> hits = recentWatchHitsByAccount.computeIfAbsent(fromToken, k -> new ArrayDeque<>());
+            while (!hits.isEmpty() && hits.peekFirst().epochSec() < cutoff) {
+                hits.pollFirst();
+            }
+            hits.addLast(new WatchHit(epochSec, score));
+            if (hits.size() < requiredCount) {
+                return false;
+            }
+            double peak = 0.0;
+            for (WatchHit hit : hits) {
+                if (hit.score() > peak) {
+                    peak = hit.score();
+                }
+            }
+            return peak >= minPeak;
+        }
     }
 
     private static void addGraphSignalReasons(FeatureVector fv, Set<String> reasons) {

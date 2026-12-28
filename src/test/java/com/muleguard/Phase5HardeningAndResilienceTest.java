@@ -4,8 +4,10 @@ import com.muleguard.bank.BankLedgerService;
 import com.muleguard.bank.BankTransferBridge;
 import com.muleguard.bank.SingleBankBaselineScorer;
 import com.muleguard.config.MuleGuardProperties;
+import com.muleguard.ml.FeatureContribution;
 import com.muleguard.ml.MuleRiskScorer;
 import com.muleguard.ml.RiskDecision;
+import com.muleguard.ml.RiskScoreResult;
 import com.muleguard.privacy.HmacTokenizer;
 import com.muleguard.privacy.TokenizedTransferEvent;
 import com.muleguard.simulator.BackgroundTrafficGenerator;
@@ -13,6 +15,7 @@ import com.muleguard.simulator.RedTeamAttackService;
 import com.muleguard.simulator.RedTeamAttackService.AttackType;
 import com.muleguard.switchcore.ApiKeyAuthFilter;
 import com.muleguard.switchcore.DecisionPolicyService;
+import com.muleguard.switchcore.DecisionPolicyService.PolicyDecision;
 import com.muleguard.switchcore.FrozenCaseRepository;
 import com.muleguard.switchcore.InterceptionOrchestrator;
 import com.muleguard.switchcore.InterceptionOrchestrator.InterceptionOutcome;
@@ -217,5 +220,47 @@ class Phase5HardeningAndResilienceTest {
         attacks.triggerAttack(AttackType.SMURFING, java.math.BigDecimal.valueOf(500_000L), "BANK_A");
         assertTrue(orchestrator.snapshotMetrics().totalFreeze() >= 1L,
                 "Explicit Red-Team SMURFING attack must trigger FREEZE");
+        assertTrue(orchestrator.snapshotMetrics().amountInterceptedInr() > 0.0,
+                "Smurfing FREEZE must record non-zero amountInterceptedInr");
+    }
+
+    @Test
+    void repeatedWatchHitsEscalateToFreezeWithReasonCode() {
+        MuleGuardProperties props = new MuleGuardProperties();
+        props.getPolicy().setRepeatedWatchEscalationCount(2);
+        props.getPolicy().setRepeatedWatchWindowSeconds(1800L);
+        DecisionPolicyService policy = new DecisionPolicyService(props);
+
+        RiskScoreResult watchResult = new RiskScoreResult(
+                0.72f, RiskDecision.WATCH,
+                java.util.List.of(new FeatureContribution("forward_ratio", 3.1f, 0.22f)));
+        com.muleguard.graph.FeatureVector fv = new com.muleguard.graph.FeatureVector(
+                new float[com.muleguard.graph.FeatureVector.FEATURE_COUNT]);
+
+        TokenizedTransferEvent hop1 = new TokenizedTransferEvent(
+                "RW-1", "tok_repeat_mule", "tok_dst_1", "BANK_A", "BANK_B", 20_000.0, "IMPS", 1_750_000_000L);
+        TokenizedTransferEvent hop2 = new TokenizedTransferEvent(
+                "RW-2", "tok_repeat_mule", "tok_dst_2", "BANK_A", "BANK_C", 22_000.0, "IMPS", 1_750_000_010L);
+
+        PolicyDecision d1 = policy.evaluate(hop1, fv, watchResult);
+        assertEquals(RiskDecision.WATCH, d1.decision());
+        assertFalse(d1.reasonCodes().contains("ESCALATED_REPEATED_WATCH"));
+
+        PolicyDecision d2 = policy.evaluate(hop2, fv, watchResult);
+        assertEquals(RiskDecision.FREEZE, d2.decision());
+        assertTrue(d2.reasonCodes().contains("ESCALATED_REPEATED_WATCH"));
+    }
+
+    @Test
+    void smurfingSplitsAreJitteredAndSumExactlyToFiveLakhs() {
+        java.math.BigDecimal target = java.math.BigDecimal.valueOf(500_000L).setScale(2, java.math.RoundingMode.HALF_UP);
+        java.util.List<java.math.BigDecimal> legs = RedTeamAttackService.splitWithJitter(
+                target, 15, 0.20, java.util.concurrent.ThreadLocalRandom.current());
+
+        assertEquals(15, legs.size());
+        java.math.BigDecimal sum = legs.stream().reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+        assertEquals(0, target.compareTo(sum), "Jittered legs must sum exactly to 5,00,000.00");
+        long distinctCount = legs.stream().distinct().count();
+        assertTrue(distinctCount > 1, "Jittered legs must not all be identical");
     }
 }

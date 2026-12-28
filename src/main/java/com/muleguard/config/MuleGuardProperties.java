@@ -353,6 +353,10 @@ public class MuleGuardProperties {
         private double autoFreezeMinWindowVolumeInr = 0.0;
         private int rapidCollectorInCountThreshold = 20;
         private int rapidCollectorMaxOutCount = 4;
+        private int repeatedWatchEscalationCount = 2;
+        private long repeatedWatchWindowSeconds = 1800L;
+        private double repeatedWatchMinPeakScore = 0.0;
+        private int maxTrackedWatchAccounts = 50_000;
         private java.util.List<String> allowlistedPayees = new java.util.ArrayList<>();
 
         public double getAutoFreezeMinWindowVolumeInr() {
@@ -377,6 +381,38 @@ public class MuleGuardProperties {
 
         public void setRapidCollectorMaxOutCount(int rapidCollectorMaxOutCount) {
             this.rapidCollectorMaxOutCount = rapidCollectorMaxOutCount;
+        }
+
+        public int getRepeatedWatchEscalationCount() {
+            return repeatedWatchEscalationCount;
+        }
+
+        public void setRepeatedWatchEscalationCount(int repeatedWatchEscalationCount) {
+            this.repeatedWatchEscalationCount = repeatedWatchEscalationCount;
+        }
+
+        public long getRepeatedWatchWindowSeconds() {
+            return repeatedWatchWindowSeconds;
+        }
+
+        public void setRepeatedWatchWindowSeconds(long repeatedWatchWindowSeconds) {
+            this.repeatedWatchWindowSeconds = repeatedWatchWindowSeconds;
+        }
+
+        public double getRepeatedWatchMinPeakScore() {
+            return repeatedWatchMinPeakScore;
+        }
+
+        public void setRepeatedWatchMinPeakScore(double repeatedWatchMinPeakScore) {
+            this.repeatedWatchMinPeakScore = repeatedWatchMinPeakScore;
+        }
+
+        public int getMaxTrackedWatchAccounts() {
+            return maxTrackedWatchAccounts;
+        }
+
+        public void setMaxTrackedWatchAccounts(int maxTrackedWatchAccounts) {
+            this.maxTrackedWatchAccounts = maxTrackedWatchAccounts;
         }
 
         public java.util.List<String> getAllowlistedPayees() {
